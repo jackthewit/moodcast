@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>MoodCast</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">Mood<span>Cast</span></div>
+
+    <div class="top-group">
+      <label>출력 화면</label>
+      <select id="displaySel"></select>
+      <button id="btnOutput" class="primary">🖥 출력 시작</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="top-group">
+      <label>소리 출력 장치</label>
+      <select id="outputDevice"></select>
+    </div>
+    <div class="top-group">
+      <label>전체 음량</label>
+      <input type="range" id="masterVol" min="0" max="100" value="100" />
+      <span id="masterVolVal" class="mono">100%</span>
+    </div>
+  </header>
+
+  <main id="split">
+    <!-- ── 왼쪽: 영상/PPT ───────────────────────────── -->
+    <section id="visualPanel" class="panel">
+      <div class="panel-title">
+        <h2>🎬 영상 · PPT</h2>
+        <span class="hint">Enter = 전환 · B = 검은 화면</span>
+      </div>
+
+      <div id="preview">
+        <video id="pvA" class="layer" playsinline></video>
+        <video id="pvB" class="layer" playsinline></video>
+        <img id="piA" class="layer" alt="" />
+        <img id="piB" class="layer" alt="" />
+        <div id="pvBlack" class="layer black"></div>
+        <div id="liveBadge" class="hidden">LIVE</div>
+        <div id="pptBadge" class="hidden"></div>
+        <div id="previewHint">아래 목록에서 고르고 Enter를 치면 이 화면과 출력 화면에 나갑니다</div>
+      </div>
+
+      <div class="vcontrols">
+        <button id="btnGoVisual" class="big primary">전환 ▶ (Enter)</button>
+        <button id="btnBlack" class="big">⬛ 검은 화면 (B)</button>
+        <button id="btnVideoSound" class="big" disabled>🔇 영상 소리 꺼짐</button>
+        <span class="pptnav">
+          <button id="btnPrevPage" disabled>◀ 이전 장</button>
+          <button id="btnNextPage" disabled>다음 장 ▶</button>
+        </span>
+      </div>
+
+      <div id="vlist" class="list"></div>
+      <div id="vEmpty" class="empty-hint">
+        <p>＋ 버튼으로 <b>루핑 영상</b>이나 <b>PPT·PDF</b>를 추가하세요.<br/>파일을 여기로 끌어다 놓아도 됩니다.</p>
+      </div>
+
+      <div class="panel-foot">
+        <button id="btnAddVisual">＋ 영상 · PPT · PDF 추가</button>
+        <button id="btnDelVisual">✕ 선택 삭제</button>
+      </div>
+    </section>
+
+    <!-- ── 오른쪽: 음향 ────────────────────────────── -->
+    <section id="soundPanel" class="panel">
+      <div class="panel-title">
+        <h2>🎵 음향</h2>
+        <span class="hint">Enter = 재생/멈춤 · R = 처음부터 · Esc = 전체 정지</span>
+      </div>
+
+      <div id="slist" class="list tall"></div>
+
+      <div class="sound-status">
+        <span id="sNow">—</span>
+        <span class="mono"><span id="sTimeCur">-:--</span> / 남은 <span id="sTimeRemain">-:--</span></span>
+      </div>
+
+      <div class="panel-foot">
+        <button id="btnGoSound" class="big primary">GO ▶ (Enter)</button>
+        <button id="btnStopAll" class="big danger">⏹ 전체 정지 (Esc)</button>
+        <button id="btnAddSound">＋ 파일 추가</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="duckNotice" class="hidden">🔊 영상 소리가 켜져 있어 음향이 잠시 줄어든 상태입니다 — 영상이 끝나거나 전환되면 자동 복귀</div>
+
+  <script type="module" src="renderer.js"></script>
+</body>
+</html>

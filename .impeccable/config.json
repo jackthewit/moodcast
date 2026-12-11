@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-11T15:45:07.423Z",
+        "reason": "런타임에 채워지는 크로스페이드 레이어 img (설계상 초기 src 없음)"
+      },
+      {
+        "rule": "broken-image",
+        "value": "*",
+        "files": [
+          "output.html"
+        ],
+        "createdAt": "2026-12-11T15:45:07.438Z",
+        "reason": "런타임에 채워지는 크로스페이드 레이어 img (설계상 초기 src 없음)"
+      }
+    ]
+  }
+}

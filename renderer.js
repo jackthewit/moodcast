@@ -1,0 +1,1169 @@
+/* MoodCast — 패션쇼 진행용 영상+음향 올인원 플레이어
+ * 음향 엔진은 SoundCast에서 검증된 3중 방어(세대 토큰 + 디바운스 + 전역 추적)를 그대로 이식.
+ * 영상 전환도 같은 토큰 방식으로 중복 전환을 막는다.
+ */
+import * as pdfjsLib from './vendor/pdfjs/pdf.min.mjs';
+try {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+} catch {}
+
+const MIN_GAIN = 0.0001;
+const DEFAULT_FADE_IN = 0.3;
+const DEFAULT_FADE_OUT = 0.5;
+const CROSSFADE_SOUND = 0.5; // 다른 곡 시작 시 기존 곡 페이드아웃
+const CROSSFADE_VIDEO = 1.0; // 영상 디졸브 전환
+const CROSSFADE_PAGE = 0.25; // PPT 페이지 전환
+const DUCK_FADE = 0.5; // 영상 소리 ↔ 음향 덕킹 페이드
+
+// ── 오디오 그래프 ─────────────────────────────────────
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const masterGain = audioCtx.createGain();
+masterGain.connect(audioCtx.destination);
+// 음향(음악) 전체가 지나는 덕킹 게인 — 영상 소리를 켜면 여기가 내려간다
+const duckGain = audioCtx.createGain();
+duckGain.connect(masterGain);
+// 영상 소리 게인 — 기본 음소거(자동 재생 금지), 버튼으로만 켠다
+const videoGain = audioCtx.createGain();
+videoGain.gain.value = MIN_GAIN;
+videoGain.connect(masterGain);
+
+function fadeTo(gainNode, target, duration) {
+  const now = audioCtx.currentTime;
+  const g = gainNode.gain;
+  g.cancelScheduledValues(now);
+  const cur = Math.max(MIN_GAIN, g.value);
+  g.setValueAtTime(cur, now);
+  const tgt = Math.max(MIN_GAIN, target);
+  if (duration <= 0.02) g.setValueAtTime(tgt, now);
+  else g.exponentialRampToValueAtTime(tgt, now + duration); // 지수 램프 = 자연스러운 페이드
+}
+
+// ══════════════════════════════════════════════════════
+// 음향 패널 (SoundCast 엔진 이식)
+// ══════════════════════════════════════════════════════
+let sounds = []; // {id, kind:'bundled'|'file', path, name, category, memo, loop, fadeIn, fadeOut, duration, missing, rt:{status,position}}
+let selectedSoundId = null;
+let nextSoundId = 1;
+let masterVolume = 1.0;
+
+let inst = null; // 현재 재생 인스턴스 {snd, audio, fadeGain, state, raf, stopTimer, startedAt, startFrom}
+let playToken = 0; // 세대 토큰 — 최신 재생 요청만 살아남는다
+const allInstances = new Set(); // 전역 추적 — 전체 정지가 전부 정리
+
+function getSound(id) { return sounds.find(s => s.id === id); }
+
+async function playSound(snd, fromTime) {
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  if (snd.missing) return;
+
+  // 더블클릭 연타 등 같은 요청 400ms 디바운스
+  if (inst && inst.snd.id === snd.id && inst.state !== 'out'
+      && performance.now() - inst.startedAt < 400
+      && Math.abs(inst.startFrom - fromTime) < 0.05) {
+    return;
+  }
+
+  const token = ++playToken;
+
+  const audio = new Audio(window.api.fileURL(snd.path));
+  audio.preload = 'auto';
+
+  await new Promise((resolve, reject) => {
+    audio.addEventListener('loadedmetadata', resolve, { once: true });
+    audio.addEventListener('error', reject, { once: true });
+  }).catch(() => {
+    snd.missing = true;
+    renderSoundList();
+    return null;
+  });
+  if (snd.missing) return;
+
+  // 대기 중 더 새 요청이 왔으면 이 요청은 소리 내지 않고 폐기
+  if (token !== playToken) {
+    try { audio.src = ''; } catch {}
+    return;
+  }
+
+  if (inst) retireInst(inst, CROSSFADE_SOUND);
+  inst = null;
+
+  if (snd.duration == null && isFinite(audio.duration)) snd.duration = audio.duration;
+
+  audio.currentTime = Math.max(0, Math.min(fromTime, (audio.duration || Infinity) - 0.05));
+
+  const srcNode = audioCtx.createMediaElementSource(audio);
+  const fadeGain = audioCtx.createGain();
+  fadeGain.gain.value = MIN_GAIN;
+  srcNode.connect(fadeGain).connect(duckGain);
+
+  const me = {
+    snd, audio, fadeGain, state: 'in', raf: 0, stopTimer: 0,
+    startedAt: performance.now(), startFrom: fromTime,
+  };
+  inst = me;
+  allInstances.add(me);
+
+  audio.addEventListener('ended', () => {
+    if (inst !== me) return;
+    if (snd.loop) {
+      audio.currentTime = 0;
+      audio.play().catch(() => {});
+    } else {
+      finishInst();
+    }
+  });
+
+  await audio.play().catch(() => {});
+  fadeTo(fadeGain, 1, snd.fadeIn);
+  setTimeout(() => { if (inst === me && me.state === 'in') me.state = 'steady'; }, snd.fadeIn * 1000);
+
+  snd.rt.status = 'playing';
+  snd.rt.position = fromTime;
+  renderSoundList();
+  updateSoundGoButton();
+  soundTick();
+}
+
+function retireInst(oldInst, fadeTime) {
+  cancelAnimationFrame(oldInst.raf);
+  clearTimeout(oldInst.stopTimer);
+  const snd = oldInst.snd;
+  if (snd.rt.status === 'playing') {
+    snd.rt.position = oldInst.audio.currentTime;
+    snd.rt.status = 'paused';
+  }
+  fadeTo(oldInst.fadeGain, MIN_GAIN, fadeTime);
+  setTimeout(() => {
+    try { oldInst.audio.pause(); oldInst.audio.src = ''; } catch {}
+    allInstances.delete(oldInst);
+  }, fadeTime * 1000 + 60);
+}
+
+function pauseInst() {
+  if (!inst) return;
+  const me = inst;
+  const snd = me.snd;
+  me.state = 'out';
+  fadeTo(me.fadeGain, MIN_GAIN, snd.fadeOut);
+  me.stopTimer = setTimeout(() => {
+    if (inst !== me || me.state !== 'out') return;
+    snd.rt.position = me.audio.currentTime;
+    snd.rt.status = 'paused';
+    destroyInst();
+    renderSoundList();
+    updateSoundGoButton();
+    updateSoundStatus();
+  }, snd.fadeOut * 1000 + 40);
+}
+
+function resumeFromFadeOut() {
+  if (!inst || inst.state !== 'out') return;
+  clearTimeout(inst.stopTimer);
+  inst.state = 'in';
+  fadeTo(inst.fadeGain, 1, inst.snd.fadeIn);
+  inst.snd.rt.status = 'playing';
+  renderSoundList();
+  updateSoundGoButton();
+}
+
+function finishInst() {
+  if (!inst) return;
+  const snd = inst.snd;
+  destroyInst();
+  snd.rt.status = 'idle';
+  snd.rt.position = 0;
+  renderSoundList();
+  updateSoundGoButton();
+  updateSoundStatus();
+}
+
+function destroyInst() {
+  if (!inst) return;
+  cancelAnimationFrame(inst.raf);
+  clearTimeout(inst.stopTimer);
+  try { inst.audio.pause(); inst.audio.src = ''; } catch {}
+  allInstances.delete(inst);
+  inst = null;
+}
+
+function stopAllSounds(fadeTime = 1.0) {
+  playToken++; // 준비 중인 재생 요청도 전부 무효화
+  for (const i of [...allInstances]) {
+    cancelAnimationFrame(i.raf);
+    clearTimeout(i.stopTimer);
+    fadeTo(i.fadeGain, MIN_GAIN, fadeTime);
+    setTimeout(() => {
+      try { i.audio.pause(); i.audio.src = ''; } catch {}
+      allInstances.delete(i);
+    }, fadeTime * 1000 + 60);
+    i.snd.rt.status = 'idle';
+    i.snd.rt.position = 0;
+  }
+  inst = null;
+  renderSoundList();
+  updateSoundGoButton();
+  updateSoundStatus();
+}
+
+function soundTick() {
+  if (!inst) return;
+  const me = inst;
+  const snd = me.snd;
+  const t = me.audio.currentTime;
+  const end = snd.duration;
+
+  if (end != null && isFinite(end) && !snd.loop) {
+    const fo = Math.min(snd.fadeOut, Math.max(0.05, end - 0.05));
+    if ((me.state === 'steady' || me.state === 'in') && t >= end - fo) {
+      me.state = 'autoout';
+      fadeTo(me.fadeGain, MIN_GAIN, Math.max(0.05, end - t));
+    }
+    if (t >= end - 0.03) {
+      finishInst();
+      return;
+    }
+  }
+
+  updateSoundProgress(snd, t);
+  me.raf = requestAnimationFrame(soundTick);
+}
+
+function toggleSelectedSound() {
+  const snd = getSound(selectedSoundId);
+  if (!snd || snd.missing) return;
+  if (inst && inst.snd.id === snd.id) {
+    if (inst.state === 'out') resumeFromFadeOut();
+    else pauseInst();
+  } else {
+    const from = snd.rt.status === 'paused' ? snd.rt.position : 0;
+    playSound(snd, from);
+  }
+}
+
+function restartSelectedSound() {
+  const snd = getSound(selectedSoundId);
+  if (!snd || snd.missing) return;
+  playSound(snd, 0);
+}
+
+// ── 음향 리스트 UI ────────────────────────────────────
+const slistEl = document.getElementById('slist');
+const sProgEls = new Map(); // id -> {dot, prog, dur}
+
+function fmtTime(sec) {
+  if (sec == null || !isFinite(sec)) return '-:--';
+  sec = Math.max(0, sec);
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec - m * 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function renderSoundList() {
+  slistEl.innerHTML = '';
+  sProgEls.clear();
+  let lastCat = null;
+  for (const snd of sounds) {
+    const cat = snd.category || '내 파일';
+    if (cat !== lastCat) {
+      const h = document.createElement('div');
+      h.className = 'cat-header';
+      h.textContent = cat;
+      slistEl.appendChild(h);
+      lastCat = cat;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'row' + (snd.id === selectedSoundId ? ' selected' : '') + (snd.missing ? ' missing' : '');
+    row.dataset.sid = snd.id;
+    const statusCls = snd.missing ? '' : snd.rt.status === 'playing' ? 'playing' : snd.rt.status === 'paused' ? 'paused' : '';
+    row.innerHTML = `
+      <span class="status-dot ${statusCls}"></span>
+      <span class="c-name"><span class="nm">${escapeHtml(snd.name)}</span>${snd.memo ? `<span class="memo">${escapeHtml(snd.memo)}</span>` : ''}</span>
+      <span class="c-dur mono">${snd.duration != null ? fmtTime(snd.duration) : ''}</span>
+      <div class="sprog"></div>
+    `;
+    const loopBtn = document.createElement('button');
+    loopBtn.className = 'loop-btn' + (snd.loop ? ' on' : '');
+    loopBtn.textContent = '🔁';
+    loopBtn.title = snd.loop ? '반복 켜짐 (누르면 끔)' : '반복 꺼짐 (누르면 켬)';
+    loopBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      snd.loop = !snd.loop;
+      renderSoundList();
+      saveState();
+    });
+    row.insertBefore(loopBtn, row.querySelector('.c-dur'));
+
+    row.addEventListener('click', () => {
+      focusPanel('sound');
+      if (snd.id === selectedSoundId) return;
+      selectSound(snd.id);
+    });
+    row.addEventListener('dblclick', () => {
+      focusPanel('sound');
+      selectSound(snd.id);
+      playSound(snd, 0);
+    });
+    slistEl.appendChild(row);
+    sProgEls.set(snd.id, { dot: row.querySelector('.status-dot'), prog: row.querySelector('.sprog') });
+  }
+  updateSoundStatus();
+}
+
+function selectSound(id) {
+  selectedSoundId = id;
+  renderSoundList();
+  updateSoundGoButton();
+  const row = slistEl.querySelector(`.row[data-sid="${id}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+function moveSoundSelection(delta) {
+  if (!sounds.length) return;
+  const idx = sounds.findIndex(s => s.id === selectedSoundId);
+  const nidx = idx < 0 ? 0 : Math.min(Math.max(idx + delta, 0), sounds.length - 1);
+  selectSound(sounds[nidx].id);
+}
+
+const sNowEl = document.getElementById('sNow');
+const sTimeCurEl = document.getElementById('sTimeCur');
+const sTimeRemainEl = document.getElementById('sTimeRemain');
+
+function updateSoundProgress(snd, t) {
+  const els = sProgEls.get(snd.id);
+  if (els && snd.duration) els.prog.style.width = `${(t / snd.duration) * 100}%`;
+  sTimeCurEl.textContent = fmtTime(t);
+  const remain = snd.duration != null ? snd.duration - t : null;
+  sTimeRemainEl.textContent = fmtTime(remain);
+  sTimeRemainEl.classList.toggle('warning', remain != null && remain < 10 && !snd.loop);
+}
+
+function updateSoundStatus() {
+  if (inst) {
+    sNowEl.textContent = `♪ ${inst.snd.name}${inst.snd.loop ? ' (반복)' : ''}`;
+  } else {
+    const sel = getSound(selectedSoundId);
+    sNowEl.textContent = sel ? `선택: ${sel.name}` : '—';
+    sTimeCurEl.textContent = '-:--';
+    sTimeRemainEl.textContent = '-:--';
+    sTimeRemainEl.classList.remove('warning');
+  }
+}
+
+function updateSoundGoButton() {
+  const btn = document.getElementById('btnGoSound');
+  const playing = inst && inst.snd.id === selectedSoundId && inst.state !== 'out';
+  btn.classList.toggle('playing', !!playing);
+  btn.textContent = playing ? '⏸ 멈춤 (Enter)' : 'GO ▶ (Enter)';
+}
+
+async function addSoundFiles(paths) {
+  const audioExt = /\.(mp3|wav|m4a|aac|ogg|flac|aiff?|aif)$/i;
+  let added = false;
+  for (const p of paths) {
+    if (!audioExt.test(p)) continue;
+    sounds.push({
+      id: nextSoundId++, kind: 'file', path: p,
+      name: window.api.basename(p), category: '내 파일', memo: '',
+      loop: false, fadeIn: DEFAULT_FADE_IN, fadeOut: DEFAULT_FADE_OUT,
+      duration: null, missing: false, rt: { status: 'idle', position: 0 },
+    });
+    added = true;
+  }
+  if (added) {
+    renderSoundList();
+    saveState();
+    loadDurations();
+  }
+}
+
+// 길이 정보를 백그라운드로 채운다 (표시에만 사용)
+async function loadDurations() {
+  for (const snd of sounds) {
+    if (snd.duration != null || snd.missing) continue;
+    await new Promise((resolve) => {
+      const a = new Audio(window.api.fileURL(snd.path));
+      a.preload = 'metadata';
+      a.addEventListener('loadedmetadata', () => {
+        if (isFinite(a.duration)) snd.duration = a.duration;
+        a.src = '';
+        resolve();
+      }, { once: true });
+      a.addEventListener('error', () => { snd.missing = true; resolve(); }, { once: true });
+    });
+  }
+  renderSoundList();
+}
+
+// ══════════════════════════════════════════════════════
+// 영상 / PPT 패널
+// ══════════════════════════════════════════════════════
+let visuals = []; // {id, path, name, kind:'video'|'pdf'|'ppt', loop, missing, pdfPath|null}
+let selectedVisualId = null;
+let liveVisualId = null;
+let nextVisualId = 1;
+let visualToken = 0; // 전환 세대 토큰 — 중복 전환 방지
+let lastGoAt = 0;
+let lastGoTarget = null;
+let blackout = false;
+let videoSoundOn = false;
+
+// PPT/PDF 상태
+const pdfDocs = new Map(); // visualId -> {doc, numPages}
+const pageCache = new Map(); // `${visualId}:${page}` -> dataURL
+let livePdf = null; // {visualId, page, numPages}
+
+// 미리보기 레이어 (영상 2 + 이미지 2 교차 사용)
+const pvVideos = [document.getElementById('pvA'), document.getElementById('pvB')];
+const pvImages = [document.getElementById('piA'), document.getElementById('piB')];
+const pvBlack = document.getElementById('pvBlack');
+let pvVideoIdx = 0;
+let pvImageIdx = 0;
+let activeKind = null; // 'video' | 'image' | null
+
+// 미리보기 영상 2개를 WebAudio에 연결 (영상 소리 → 선택한 출력 장치로)
+for (const v of pvVideos) {
+  v.muted = false;
+  const src = audioCtx.createMediaElementSource(v);
+  src.connect(videoGain);
+}
+
+function getVisual(id) { return visuals.find(v => v.id === id); }
+
+function sendOutput(cmd) {
+  window.api.sendOutputCmd(cmd);
+}
+
+// ── 영상 소리 ↔ 음향 덕킹 ────────────────────────────
+const btnVideoSound = document.getElementById('btnVideoSound');
+const duckNotice = document.getElementById('duckNotice');
+
+function setVideoSound(on) {
+  if (videoSoundOn === on) return;
+  videoSoundOn = on;
+  if (on) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    fadeTo(videoGain, 1, DUCK_FADE);
+    fadeTo(duckGain, MIN_GAIN, DUCK_FADE); // 음향 패널 자동 페이드 뮤트
+  } else {
+    fadeTo(videoGain, MIN_GAIN, DUCK_FADE);
+    fadeTo(duckGain, 1, DUCK_FADE); // 음향 패널 자동 복귀
+  }
+  updateVideoSoundButton();
+}
+
+function updateVideoSoundButton() {
+  const liveV = getVisual(liveVisualId);
+  const isVideoLive = liveV && liveV.kind === 'video' && activeKind === 'video';
+  btnVideoSound.disabled = !isVideoLive;
+  btnVideoSound.classList.toggle('on', videoSoundOn);
+  btnVideoSound.textContent = videoSoundOn ? '🔊 영상 소리 켜짐' : '🔇 영상 소리 꺼짐';
+  duckNotice.classList.toggle('hidden', !videoSoundOn);
+}
+
+btnVideoSound.addEventListener('click', () => setVideoSound(!videoSoundOn));
+
+// ── 레이어 표시 도우미 ────────────────────────────────
+function showPreviewVideo(url, loop) {
+  const next = pvVideos[1 - pvVideoIdx];
+  const cur = pvVideos[pvVideoIdx];
+  next.src = url;
+  next.loop = loop;
+  next.currentTime = 0;
+  next.play().catch(() => {});
+  next.classList.add('show');
+  cur.classList.remove('show');
+  for (const im of pvImages) im.classList.remove('show');
+  // 이전 영상은 페이드가 끝난 뒤 완전히 정지 (리소스·소리 누수 방지)
+  setTimeout(() => {
+    if (pvVideos[pvVideoIdx] !== next) { try { cur.pause(); cur.removeAttribute('src'); cur.load(); } catch {} }
+  }, CROSSFADE_VIDEO * 1000 + 100);
+  pvVideoIdx = 1 - pvVideoIdx;
+  activeKind = 'video';
+  document.getElementById('previewHint').classList.add('hidden');
+}
+
+function showPreviewImage(dataURL, fast) {
+  const next = pvImages[1 - pvImageIdx];
+  const cur = pvImages[pvImageIdx];
+  next.style.transitionDuration = fast ? `${CROSSFADE_PAGE}s` : '1s';
+  cur.style.transitionDuration = fast ? `${CROSSFADE_PAGE}s` : '1s';
+  next.src = dataURL;
+  next.classList.add('show');
+  cur.classList.remove('show');
+  if (activeKind === 'video') {
+    for (const v of pvVideos) {
+      v.classList.remove('show');
+      setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, 1100);
+    }
+  }
+  pvImageIdx = 1 - pvImageIdx;
+  activeKind = 'image';
+  document.getElementById('previewHint').classList.add('hidden');
+}
+
+function clearPreviewToBlack() {
+  for (const v of pvVideos) {
+    v.classList.remove('show');
+    setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, 1100);
+  }
+  for (const im of pvImages) im.classList.remove('show');
+  activeKind = null;
+}
+
+// ── PDF 렌더링 ────────────────────────────────────────
+async function ensurePdfDoc(v) {
+  if (pdfDocs.has(v.id)) return pdfDocs.get(v.id);
+  let pdfPath = v.kind === 'pdf' ? v.path : v.pdfPath;
+  if (!pdfPath) {
+    const res = await window.api.convertPpt(v.path);
+    if (!res.ok) throw new Error(res.error);
+    v.pdfPath = pdfPath = res.pdf;
+    saveState();
+  }
+  const buf = await window.api.readFile(pdfPath);
+  const doc = await pdfjsLib.getDocument({ data: buf }).promise;
+  const entry = { doc, numPages: doc.numPages };
+  pdfDocs.set(v.id, entry);
+  return entry;
+}
+
+async function renderPdfPage(v, pageNum) {
+  const key = `${v.id}:${pageNum}`;
+  if (pageCache.has(key)) return pageCache.get(key);
+  const { doc } = await ensurePdfDoc(v);
+  const page = await doc.getPage(pageNum);
+  const vp1 = page.getViewport({ scale: 1 });
+  const scale = 1920 / vp1.width;
+  const vp = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp.width);
+  canvas.height = Math.round(vp.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const dataURL = canvas.toDataURL('image/png');
+  pageCache.set(key, dataURL);
+  return dataURL;
+}
+
+function prerenderAdjacent(v, pageNum, numPages) {
+  for (const p of [pageNum + 1, pageNum - 1]) {
+    if (p >= 1 && p <= numPages) renderPdfPage(v, p).catch(() => {});
+  }
+}
+
+// ── 전환 (Enter) ──────────────────────────────────────
+async function goVisual(v) {
+  if (!v || v.missing) return;
+
+  // 같은 대상 연타 디바운스 (400ms)
+  const now = performance.now();
+  if (lastGoTarget === v.id && now - lastGoAt < 400) return;
+  lastGoAt = now;
+  lastGoTarget = v.id;
+
+  // 이미 송출 중인 영상/문서를 다시 Enter → 무시 (행사 중 실수로 처음부터 다시 나가는 사고 방지)
+  if (liveVisualId === v.id && activeKind != null) return;
+
+  const token = ++visualToken;
+
+  if (v.kind === 'video') {
+    const url = window.api.fileURL(v.path);
+    // 재생 가능 여부를 먼저 확인 (깨진 파일이 화면을 덮는 사고 방지)
+    const ok = await new Promise((resolve) => {
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.src = url;
+      probe.addEventListener('loadedmetadata', () => resolve(true), { once: true });
+      probe.addEventListener('error', () => resolve(false), { once: true });
+    });
+    if (token !== visualToken) return; // 대기 중 더 새 전환이 시작됨 → 폐기
+    if (!ok) {
+      v.missing = true;
+      renderVisualList();
+      return;
+    }
+    setVideoSound(false); // 전환되면 영상 소리는 자동으로 꺼짐 → 음향 복귀
+    livePdf = null;
+    liveVisualId = v.id;
+    showPreviewVideo(url, v.loop);
+    sendOutput({ kind: 'video', url, loop: v.loop, fade: CROSSFADE_VIDEO });
+    setBlackout(false, true);
+  } else {
+    // pdf / ppt
+    let dataURL, numPages;
+    try {
+      const entry = await ensurePdfDoc(v);
+      numPages = entry.numPages;
+      dataURL = await renderPdfPage(v, 1);
+    } catch (err) {
+      if (token === visualToken) alert(String(err.message || err));
+      return;
+    }
+    if (token !== visualToken) return;
+    setVideoSound(false);
+    liveVisualId = v.id;
+    livePdf = { visualId: v.id, page: 1, numPages };
+    showPreviewImage(dataURL, false);
+    sendOutput({ kind: 'image', dataURL, fade: CROSSFADE_VIDEO });
+    setBlackout(false, true);
+    prerenderAdjacent(v, 1, numPages);
+  }
+
+  renderVisualList();
+  updatePptNav();
+  updateVideoSoundButton();
+  updateLiveBadge();
+}
+
+async function changePage(delta) {
+  if (!livePdf) return;
+  const v = getVisual(livePdf.visualId);
+  if (!v) return;
+  const target = Math.min(Math.max(livePdf.page + delta, 1), livePdf.numPages);
+  if (target === livePdf.page) return;
+  const token = ++visualToken;
+  let dataURL;
+  try {
+    dataURL = await renderPdfPage(v, target);
+  } catch { return; }
+  if (token !== visualToken || !livePdf || livePdf.visualId !== v.id) return;
+  livePdf.page = target;
+  showPreviewImage(dataURL, true);
+  sendOutput({ kind: 'image', dataURL, fade: CROSSFADE_PAGE });
+  updatePptNav();
+  prerenderAdjacent(v, target, livePdf.numPages);
+}
+
+function setBlackout(on, skipIfSame) {
+  if (skipIfSame && blackout === on) return;
+  blackout = on;
+  pvBlack.classList.toggle('show', on);
+  sendOutput({ kind: 'blackout', on, fade: 0.6 });
+  document.getElementById('btnBlack').classList.toggle('on', on);
+}
+
+// 영상(반복 꺼짐)이 끝났을 때: 검은 화면으로, 영상 소리 자동 해제 → 음향 복귀
+for (const v of pvVideos) {
+  v.addEventListener('ended', () => {
+    if (v.loop) return;
+    if (!v.classList.contains('show')) return;
+    setVideoSound(false);
+    liveVisualId = null;
+    livePdf = null;
+    clearPreviewToBlack();
+    sendOutput({ kind: 'clear', fade: 1.0 });
+    renderVisualList();
+    updatePptNav();
+    updateVideoSoundButton();
+    updateLiveBadge();
+  });
+}
+
+// ── 영상 리스트 UI ────────────────────────────────────
+const vlistEl = document.getElementById('vlist');
+const vEmptyEl = document.getElementById('vEmpty');
+
+const KIND_ICON = { video: '🎞', pdf: '📄', ppt: '📊' };
+
+function renderVisualList() {
+  vEmptyEl.classList.toggle('hidden', visuals.length > 0);
+  vlistEl.innerHTML = '';
+  visuals.forEach((v, i) => {
+    const row = document.createElement('div');
+    row.className = 'row' + (v.id === selectedVisualId ? ' selected' : '')
+      + (v.id === liveVisualId ? ' live' : '') + (v.missing ? ' missing' : '');
+    row.dataset.vid = v.id;
+    row.innerHTML = `
+      <span class="c-num mono">${i + 1}</span>
+      <span class="c-icon">${KIND_ICON[v.kind] || '🎞'}</span>
+      <span class="c-name"><span class="nm">${escapeHtml(v.name)}</span>${v.missing ? '<span class="memo">파일을 찾을 수 없습니다</span>' : ''}</span>
+    `;
+    if (v.id === liveVisualId) {
+      const badge = document.createElement('span');
+      badge.className = 'c-live';
+      badge.textContent = 'LIVE';
+      row.appendChild(badge);
+    }
+    if (v.kind === 'video') {
+      const loopBtn = document.createElement('button');
+      loopBtn.className = 'loop-btn' + (v.loop ? ' on' : '');
+      loopBtn.textContent = '🔁';
+      loopBtn.title = v.loop ? '반복 켜짐 (누르면 끔)' : '반복 꺼짐 (누르면 켬)';
+      loopBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        v.loop = !v.loop;
+        // 지금 송출 중이면 즉시 반영
+        if (v.id === liveVisualId && activeKind === 'video') {
+          for (const pv of pvVideos) if (pv.classList.contains('show')) pv.loop = v.loop;
+          sendOutput({ kind: 'setloop', loop: v.loop });
+        }
+        renderVisualList();
+        saveState();
+      });
+      row.appendChild(loopBtn);
+    }
+    row.addEventListener('click', () => {
+      focusPanel('visual');
+      selectVisual(v.id);
+    });
+    row.addEventListener('dblclick', () => {
+      focusPanel('visual');
+      selectVisual(v.id);
+      goVisual(v);
+    });
+    vlistEl.appendChild(row);
+  });
+}
+
+function selectVisual(id) {
+  selectedVisualId = id;
+  renderVisualList();
+  const row = vlistEl.querySelector(`.row[data-vid="${id}"]`);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+function moveVisualSelection(delta) {
+  if (!visuals.length) return;
+  const idx = visuals.findIndex(v => v.id === selectedVisualId);
+  const nidx = idx < 0 ? 0 : Math.min(Math.max(idx + delta, 0), visuals.length - 1);
+  selectVisual(visuals[nidx].id);
+}
+
+async function addVisualFiles(paths) {
+  const videoExt = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+  const pdfExt = /\.pdf$/i;
+  const pptExt = /\.(ppt|pptx)$/i;
+  let firstNew = null;
+  for (const p of paths) {
+    let kind = null;
+    if (videoExt.test(p)) kind = 'video';
+    else if (pdfExt.test(p)) kind = 'pdf';
+    else if (pptExt.test(p)) kind = 'ppt';
+    if (!kind) continue;
+    const v = {
+      id: nextVisualId++, path: p, name: window.api.basename(p),
+      kind, loop: kind === 'video', missing: false, pdfPath: null,
+    };
+    visuals.push(v);
+    if (!firstNew) firstNew = v.id;
+    // PPT는 추가 즉시 변환 시도 (행사 직전에 변환 실패를 미리 알 수 있게)
+    if (kind === 'ppt') {
+      window.api.convertPpt(p).then(res => {
+        if (res.ok) { v.pdfPath = res.pdf; saveState(); }
+        else alert(`「${v.name}」\n${res.error}`);
+      });
+    }
+  }
+  if (firstNew && selectedVisualId == null) selectVisual(firstNew);
+  renderVisualList();
+  saveState();
+}
+
+function deleteSelectedVisual() {
+  const idx = visuals.findIndex(v => v.id === selectedVisualId);
+  if (idx < 0) return;
+  const v = visuals[idx];
+  // 송출 중인 소스를 지워도 화면은 유지 (사고 방지) — 목록에서만 제거
+  visuals.splice(idx, 1);
+  pdfDocs.delete(v.id);
+  const next = visuals[Math.min(idx, visuals.length - 1)];
+  selectedVisualId = next ? next.id : null;
+  renderVisualList();
+  saveState();
+}
+
+function deleteSelectedSound() {
+  const idx = sounds.findIndex(s => s.id === selectedSoundId);
+  if (idx < 0) return;
+  const snd = sounds[idx];
+  if (snd.kind === 'bundled') return; // 내장 음원은 삭제 불가
+  if (inst && inst.snd.id === snd.id) { retireInst(inst, 0.3); inst = null; }
+  sounds.splice(idx, 1);
+  const next = sounds[Math.min(idx, sounds.length - 1)];
+  selectedSoundId = next ? next.id : null;
+  renderSoundList();
+  updateSoundGoButton();
+  saveState();
+}
+
+// ── 상단 뱃지/내비 ────────────────────────────────────
+function updateLiveBadge() {
+  document.getElementById('liveBadge').classList.toggle('hidden', liveVisualId == null);
+}
+
+function updatePptNav() {
+  const prev = document.getElementById('btnPrevPage');
+  const next = document.getElementById('btnNextPage');
+  const badge = document.getElementById('pptBadge');
+  if (livePdf) {
+    prev.disabled = livePdf.page <= 1;
+    next.disabled = livePdf.page >= livePdf.numPages;
+    badge.textContent = `${livePdf.page} / ${livePdf.numPages}장`;
+    badge.classList.remove('hidden');
+  } else {
+    prev.disabled = true;
+    next.disabled = true;
+    badge.classList.add('hidden');
+  }
+}
+
+// ══════════════════════════════════════════════════════
+// 패널 포커스 + 키보드
+// ══════════════════════════════════════════════════════
+let focusedPanel = 'sound'; // 'visual' | 'sound'
+const visualPanelEl = document.getElementById('visualPanel');
+const soundPanelEl = document.getElementById('soundPanel');
+
+function focusPanel(which) {
+  focusedPanel = which;
+  visualPanelEl.classList.toggle('focused', which === 'visual');
+  soundPanelEl.classList.toggle('focused', which === 'sound');
+}
+
+visualPanelEl.addEventListener('mousedown', () => focusPanel('visual'));
+soundPanelEl.addEventListener('mousedown', () => focusPanel('sound'));
+
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    if (e.key === 'Escape') document.activeElement.blur();
+    return;
+  }
+
+  switch (e.key) {
+    case 'Tab':
+      e.preventDefault();
+      focusPanel(focusedPanel === 'visual' ? 'sound' : 'visual');
+      break;
+    case 'Enter':
+      e.preventDefault();
+      if (focusedPanel === 'visual') goVisual(getVisual(selectedVisualId));
+      else toggleSelectedSound();
+      break;
+    case ' ':
+      e.preventDefault();
+      if (focusedPanel === 'sound') toggleSelectedSound();
+      else if (livePdf) changePage(1); // 프리젠터의 넘김 버튼 호환
+      break;
+    case 'ArrowUp':
+      e.preventDefault();
+      if (focusedPanel === 'visual') moveVisualSelection(-1);
+      else moveSoundSelection(-1);
+      break;
+    case 'ArrowDown':
+      e.preventDefault();
+      if (focusedPanel === 'visual') moveVisualSelection(1);
+      else moveSoundSelection(1);
+      break;
+    case 'ArrowLeft':
+      if (livePdf) { e.preventDefault(); changePage(-1); }
+      break;
+    case 'ArrowRight':
+      if (livePdf) { e.preventDefault(); changePage(1); }
+      break;
+    case 'PageUp': // 프리젠터 리모컨 (이전)
+      e.preventDefault();
+      changePage(-1);
+      break;
+    case 'PageDown': // 프리젠터 리모컨 (다음)
+      e.preventDefault();
+      changePage(1);
+      break;
+    case 'Escape':
+      stopAllSounds(1.0);
+      break;
+    case 'b':
+    case 'B':
+      if (!e.metaKey && !e.ctrlKey) setBlackout(!blackout);
+      break;
+    case 'r':
+    case 'R':
+      if (!e.metaKey && !e.ctrlKey && focusedPanel === 'sound') restartSelectedSound();
+      break;
+    case 'Backspace':
+    case 'Delete':
+      if (focusedPanel === 'visual') deleteSelectedVisual();
+      else deleteSelectedSound();
+      break;
+  }
+});
+
+// 출력 창에서 눌린 키(프리젠터가 출력 창에 포커스된 경우) → 동일 처리
+window.api.onRemoteKey((key) => {
+  switch (key) {
+    case 'PageUp': case 'ArrowLeft': changePage(-1); break;
+    case 'PageDown': case 'ArrowRight': case ' ': changePage(1); break;
+    case 'b': case 'B': setBlackout(!blackout); break;
+  }
+});
+
+// ── 드래그 앤 드롭 ────────────────────────────────────
+window.addEventListener('dragover', (e) => {
+  if (e.dataTransfer?.types?.includes('Files')) {
+    e.preventDefault();
+    document.body.classList.add('drop-active');
+  }
+});
+window.addEventListener('dragleave', (e) => {
+  if (e.relatedTarget === null) document.body.classList.remove('drop-active');
+});
+window.addEventListener('drop', (e) => {
+  document.body.classList.remove('drop-active');
+  if (!e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  const audioPaths = [], visualPaths = [];
+  const audioExt = /\.(mp3|wav|m4a|aac|ogg|flac|aiff?|aif)$/i;
+  for (const f of e.dataTransfer.files) {
+    const p = window.api.pathForFile(f);
+    if (!p) continue;
+    if (audioExt.test(p)) audioPaths.push(p);
+    else visualPaths.push(p);
+  }
+  if (audioPaths.length) addSoundFiles(audioPaths);
+  if (visualPaths.length) addVisualFiles(visualPaths);
+});
+
+// ══════════════════════════════════════════════════════
+// 출력 창 관리
+// ══════════════════════════════════════════════════════
+const displaySel = document.getElementById('displaySel');
+const btnOutput = document.getElementById('btnOutput');
+let outputOpen = false;
+
+async function refreshDisplays() {
+  const displays = await window.api.listDisplays();
+  const prev = displaySel.value;
+  displaySel.innerHTML = '';
+  for (const d of displays) {
+    const o = document.createElement('option');
+    o.value = d.id;
+    o.textContent = `${d.label} (${d.width}×${d.height})${d.primary ? ' — 주 화면' : ''}`;
+    displaySel.appendChild(o);
+  }
+  // 이전 선택 유지, 없으면 주 화면이 아닌 화면을 기본 선택
+  const opts = [...displaySel.options];
+  if (prev && opts.some(o => o.value === prev)) displaySel.value = prev;
+  else {
+    const ext = displays.find(d => !d.primary);
+    if (ext) displaySel.value = String(ext.id);
+  }
+}
+
+btnOutput.addEventListener('click', async () => {
+  if (outputOpen) {
+    await window.api.closeOutput();
+  } else {
+    await refreshDisplays();
+    await window.api.openOutput(Number(displaySel.value));
+  }
+});
+
+function updateOutputButton() {
+  btnOutput.classList.toggle('live', outputOpen);
+  btnOutput.textContent = outputOpen ? '⏹ 출력 끄기' : '🖥 출력 시작';
+}
+
+window.api.onOutputOpened(() => { outputOpen = true; updateOutputButton(); });
+window.api.onOutputClosed(() => { outputOpen = false; updateOutputButton(); });
+
+// 출력 창이 준비되면 현재 송출 상태를 다시 보낸다
+window.api.onOutputReady(async () => {
+  outputOpen = true;
+  updateOutputButton();
+  const v = getVisual(liveVisualId);
+  if (v && v.kind === 'video' && activeKind === 'video') {
+    sendOutput({ kind: 'video', url: window.api.fileURL(v.path), loop: v.loop, fade: 0.3 });
+  } else if (livePdf) {
+    const vv = getVisual(livePdf.visualId);
+    if (vv) {
+      try {
+        const dataURL = await renderPdfPage(vv, livePdf.page);
+        sendOutput({ kind: 'image', dataURL, fade: 0.3 });
+      } catch {}
+    }
+  }
+  if (blackout) sendOutput({ kind: 'blackout', on: true, fade: 0 });
+});
+
+// ══════════════════════════════════════════════════════
+// 출력 장치 / 마스터 볼륨 (SoundCast 이식)
+// ══════════════════════════════════════════════════════
+const outputSel = document.getElementById('outputDevice');
+let currentSinkId = 'default';
+let savedSinkLabel = '';
+
+async function refreshOutputDevices() {
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    const outs = devs.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default');
+    outputSel.innerHTML = '';
+    const def = document.createElement('option');
+    def.value = 'default';
+    def.textContent = '시스템 기본 출력';
+    outputSel.appendChild(def);
+    outs.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId;
+      o.textContent = d.label || `출력 장치 ${i + 1}`;
+      outputSel.appendChild(o);
+    });
+    const opts = [...outputSel.options];
+    if (opts.some(o => o.value === currentSinkId)) {
+      outputSel.value = currentSinkId;
+    } else {
+      const byLabel = savedSinkLabel && opts.find(o => o.textContent === savedSinkLabel);
+      if (byLabel) {
+        outputSel.value = byLabel.value;
+        await applySink(byLabel.value, false);
+      } else {
+        outputSel.value = 'default';
+        if (currentSinkId !== 'default') await applySink('default', false);
+      }
+    }
+  } catch (e) {
+    console.error('출력 장치 목록을 불러올 수 없습니다:', e);
+  }
+}
+
+async function applySink(id, persist = true) {
+  try {
+    await audioCtx.setSinkId(id === 'default' ? '' : id);
+    currentSinkId = id;
+    savedSinkLabel = id === 'default' ? '' : (outputSel.selectedOptions[0]?.textContent || '');
+    if (persist) saveState();
+  } catch (e) {
+    console.error('출력 장치 전환 실패:', e);
+    outputSel.value = currentSinkId;
+  }
+}
+
+outputSel.addEventListener('change', () => applySink(outputSel.value));
+navigator.mediaDevices.addEventListener('devicechange', refreshOutputDevices);
+
+const masterVolEl = document.getElementById('masterVol');
+const masterVolVal = document.getElementById('masterVolVal');
+masterVolEl.addEventListener('input', () => {
+  masterVolume = masterVolEl.value / 100;
+  masterGain.gain.setTargetAtTime(masterVolume, audioCtx.currentTime, 0.03);
+  masterVolVal.textContent = `${masterVolEl.value}%`;
+});
+masterVolEl.addEventListener('change', () => saveState());
+
+// ══════════════════════════════════════════════════════
+// 버튼 연결
+// ══════════════════════════════════════════════════════
+document.getElementById('btnAddVisual').addEventListener('click', async () => {
+  const paths = await window.api.openVideos();
+  if (paths.length) addVisualFiles(paths);
+});
+document.getElementById('btnDelVisual').addEventListener('click', deleteSelectedVisual);
+document.getElementById('btnGoVisual').addEventListener('click', () => goVisual(getVisual(selectedVisualId)));
+document.getElementById('btnBlack').addEventListener('click', () => setBlackout(!blackout));
+document.getElementById('btnPrevPage').addEventListener('click', () => changePage(-1));
+document.getElementById('btnNextPage').addEventListener('click', () => changePage(1));
+
+document.getElementById('btnAddSound').addEventListener('click', async () => {
+  const paths = await window.api.openAudios();
+  if (paths.length) addSoundFiles(paths);
+});
+document.getElementById('btnGoSound').addEventListener('click', toggleSelectedSound);
+document.getElementById('btnStopAll').addEventListener('click', () => stopAllSounds(1.0));
+
+// ══════════════════════════════════════════════════════
+// 저장 / 복원
+// ══════════════════════════════════════════════════════
+let saveTimer = 0;
+function saveState() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    window.api.saveState({
+      masterVolume,
+      outputDeviceId: currentSinkId,
+      outputDeviceLabel: savedSinkLabel,
+      visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath })),
+      userSounds: sounds.filter(s => s.kind === 'file').map(s => ({ path: s.path, name: s.name, loop: s.loop })),
+      bundledLoops: Object.fromEntries(
+        sounds.filter(s => s.kind === 'bundled').map(s => [window.api.basename(s.path), s.loop])
+      ),
+    });
+  }, 400);
+}
+
+async function load() {
+  // 1. 내장 음원 22곡
+  const lib = await window.api.libraryManifest();
+  const state = await window.api.loadState();
+  const bundledLoops = state?.bundledLoops || {};
+
+  if (lib && lib.manifest?.bundled) {
+    for (const item of lib.manifest.bundled) {
+      sounds.push({
+        id: nextSoundId++, kind: 'bundled',
+        path: window.api.joinPath(lib.dir, item.file),
+        name: item.name, category: item.category, memo: item.memo || '',
+        loop: bundledLoops[item.file] ?? (item.defaults?.loop ?? false),
+        fadeIn: item.defaults?.fadeIn ?? DEFAULT_FADE_IN,
+        fadeOut: item.defaults?.fadeOut ?? DEFAULT_FADE_OUT,
+        duration: null, missing: false, rt: { status: 'idle', position: 0 },
+      });
+    }
+  }
+
+  // 2. 저장된 상태
+  if (state) {
+    masterVolume = state.masterVolume ?? 1.0;
+    masterVolEl.value = Math.round(masterVolume * 100);
+    masterVolVal.textContent = `${masterVolEl.value}%`;
+    masterGain.gain.value = masterVolume;
+    currentSinkId = state.outputDeviceId ?? 'default';
+    savedSinkLabel = state.outputDeviceLabel ?? '';
+
+    for (const s of state.userSounds || []) {
+      const missing = !(await window.api.fileExists(s.path));
+      sounds.push({
+        id: nextSoundId++, kind: 'file', path: s.path,
+        name: s.name || window.api.basename(s.path), category: '내 파일', memo: '',
+        loop: s.loop ?? false, fadeIn: DEFAULT_FADE_IN, fadeOut: DEFAULT_FADE_OUT,
+        duration: null, missing, rt: { status: 'idle', position: 0 },
+      });
+    }
+
+    for (const v of state.visuals || []) {
+      const missing = !(await window.api.fileExists(v.path));
+      visuals.push({
+        id: nextVisualId++, path: v.path, name: v.name || window.api.basename(v.path),
+        kind: v.kind, loop: v.loop ?? (v.kind === 'video'), missing,
+        pdfPath: v.pdfPath && (await window.api.fileExists(v.pdfPath)) ? v.pdfPath : null,
+      });
+    }
+  }
+
+  if (sounds.length) selectedSoundId = sounds[0].id;
+  if (visuals.length) selectedVisualId = visuals[0].id;
+
+  renderSoundList();
+  renderVisualList();
+  updateSoundGoButton();
+  updatePptNav();
+  updateVideoSoundButton();
+  focusPanel('visual');
+
+  await refreshDisplays();
+  await refreshOutputDevices();
+  if (currentSinkId !== 'default' && outputSel.value === currentSinkId) {
+    await applySink(currentSinkId, false);
+  }
+  outputOpen = await window.api.outputIsOpen();
+  updateOutputButton();
+
+  loadDurations();
+}
+
+load();
