@@ -20,6 +20,24 @@
         ],
         "createdAt": "2026-12-11T15:45:07.438Z",
         "reason": "런타임에 채워지는 크로스페이드 레이어 img (설계상 초기 src 없음)"
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-11T16:01:39.735Z",
+        "reason": "재생 중 상태 점의 글로우는 무대 운영 콘솔 관례(SoundCast 동일 디자인 이식)"
+      },
+      {
+        "rule": "low-contrast",
+        "value": "*",
+        "files": [
+          "index.html"
+        ],
+        "createdAt": "2026-12-11T16:01:39.756Z",
+        "reason": "다크 운영 콘솔의 보조 텍스트 의도적 감쇄(SoundCast 동일 팔레트 이식)"
       }
     ]
   }

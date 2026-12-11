@@ -19,10 +19,7 @@ const DUCK_FADE = 0.5; // 영상 소리 ↔ 음향 덕킹 페이드
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 const masterGain = audioCtx.createGain();
 masterGain.connect(audioCtx.destination);
-// 음향(음악) 전체가 지나는 덕킹 게인 — 영상 소리를 켜면 여기가 내려간다
-const duckGain = audioCtx.createGain();
-duckGain.connect(masterGain);
-// 영상 소리 게인 — 기본 음소거(자동 재생 금지), 버튼으로만 켠다
+// 영상 소리 게인 — 영상에 오디오 트랙이 있을 때만 자동으로 켜진다
 const videoGain = audioCtx.createGain();
 videoGain.gain.value = MIN_GAIN;
 videoGain.connect(masterGain);
@@ -94,7 +91,7 @@ async function playSound(snd, fromTime) {
   const srcNode = audioCtx.createMediaElementSource(audio);
   const fadeGain = audioCtx.createGain();
   fadeGain.gain.value = MIN_GAIN;
-  srcNode.connect(fadeGain).connect(duckGain);
+  srcNode.connect(fadeGain).connect(masterGain);
 
   const me = {
     snd, audio, fadeGain, state: 'in', raf: 0, stopTimer: 0,
@@ -388,12 +385,21 @@ async function loadDurations() {
     await new Promise((resolve) => {
       const a = new Audio(window.api.fileURL(snd.path));
       a.preload = 'metadata';
+      // 주의: 성공 뒤 a.src = ''로 비우면 error 이벤트가 떨어져
+      // 멀쩡한 곡이 missing으로 바뀌는 사고가 난다 — settled로 한 번만 처리
+      let settled = false;
       a.addEventListener('loadedmetadata', () => {
+        if (settled) return;
+        settled = true;
         if (isFinite(a.duration)) snd.duration = a.duration;
-        a.src = '';
         resolve();
       }, { once: true });
-      a.addEventListener('error', () => { snd.missing = true; resolve(); }, { once: true });
+      a.addEventListener('error', () => {
+        if (settled) return;
+        settled = true;
+        snd.missing = true;
+        resolve();
+      }, { once: true });
     });
   }
   renderSoundList();
@@ -438,30 +444,69 @@ function sendOutput(cmd) {
   window.api.sendOutputCmd(cmd);
 }
 
-// ── 영상 소리 ↔ 음향 덕킹 ────────────────────────────
+// ── 영상 소리 ↔ 음향 자동 일시정지 ───────────────────
+// 규칙: 영상에 오디오 트랙이 있으면 영상 소리를 켜고 음향(음악)을 페이드 일시정지,
+//       무음 영상이면 음향과 영상이 같이 간다. 전환·종료 시 음악 자동 복귀.
 const btnVideoSound = document.getElementById('btnVideoSound');
 const duckNotice = document.getElementById('duckNotice');
+let autoPausedSoundId = null; // 영상 소리 때문에 일시정지된 곡 (복귀 대상)
 
 function setVideoSound(on) {
-  if (videoSoundOn === on) return;
   videoSoundOn = on;
   if (on) {
     if (audioCtx.state === 'suspended') audioCtx.resume();
     fadeTo(videoGain, 1, DUCK_FADE);
-    fadeTo(duckGain, MIN_GAIN, DUCK_FADE); // 음향 패널 자동 페이드 뮤트
+    // 재생 중인 음악은 페이드로 일시정지해 두고, 영상이 끝나면 그 위치부터 복귀
+    if (inst && inst.state !== 'out') {
+      autoPausedSoundId = inst.snd.id;
+      pauseInst();
+    }
   } else {
     fadeTo(videoGain, MIN_GAIN, DUCK_FADE);
-    fadeTo(duckGain, 1, DUCK_FADE); // 음향 패널 자동 복귀
+    restoreMusicAfterVideo();
   }
   updateVideoSoundButton();
+}
+
+function restoreMusicAfterVideo() {
+  if (autoPausedSoundId == null) return;
+  const snd = getSound(autoPausedSoundId);
+  autoPausedSoundId = null;
+  // 운영자가 그새 다른 곡을 틀었다면 건드리지 않는다
+  if (!snd || inst) return;
+  if (snd.rt.status === 'paused') playSound(snd, snd.rt.position);
+}
+
+// 영상에 오디오 트랙이 있는지 감지 (재생이 시작된 뒤 디코딩된 오디오 바이트로 판단)
+function detectVideoAudio(v, el, token, tries = 0) {
+  setTimeout(() => {
+    if (visualToken !== token || liveVisualId !== v.id) return;
+    if (el.currentTime < 0.05 && tries < 5) {
+      // 아직 재생이 시작 안 됨 → 조금 더 기다렸다가 재시도
+      detectVideoAudio(v, el, token, tries + 1);
+      return;
+    }
+    v.hasAudio = (el.webkitAudioDecodedByteCount || 0) > 0;
+    setVideoSound(v.hasAudio);
+  }, 600);
 }
 
 function updateVideoSoundButton() {
   const liveV = getVisual(liveVisualId);
   const isVideoLive = liveV && liveV.kind === 'video' && activeKind === 'video';
-  btnVideoSound.disabled = !isVideoLive;
-  btnVideoSound.classList.toggle('on', videoSoundOn);
-  btnVideoSound.textContent = videoSoundOn ? '🔊 영상 소리 켜짐' : '🔇 영상 소리 꺼짐';
+  if (!isVideoLive) {
+    btnVideoSound.disabled = true;
+    btnVideoSound.classList.remove('on');
+    btnVideoSound.textContent = '🔇 영상 소리';
+  } else if (liveV.hasAudio === false) {
+    btnVideoSound.disabled = true;
+    btnVideoSound.classList.remove('on');
+    btnVideoSound.textContent = '🔇 음향 없는 영상';
+  } else {
+    btnVideoSound.disabled = false;
+    btnVideoSound.classList.toggle('on', videoSoundOn);
+    btnVideoSound.textContent = videoSoundOn ? '🔊 영상 소리 켜짐' : '🔇 영상 소리 꺼짐';
+  }
   duckNotice.classList.toggle('hidden', !videoSoundOn);
 }
 
@@ -485,6 +530,7 @@ function showPreviewVideo(url, loop) {
   pvVideoIdx = 1 - pvVideoIdx;
   activeKind = 'video';
   document.getElementById('previewHint').classList.add('hidden');
+  return next;
 }
 
 function showPreviewImage(dataURL, fast) {
@@ -589,12 +635,21 @@ async function goVisual(v) {
       renderVisualList();
       return;
     }
-    setVideoSound(false); // 전환되면 영상 소리는 자동으로 꺼짐 → 음향 복귀
     livePdf = null;
     liveVisualId = v.id;
-    showPreviewVideo(url, v.loop);
+    const shownEl = showPreviewVideo(url, v.loop);
     sendOutput({ kind: 'video', url, loop: v.loop, fade: CROSSFADE_VIDEO });
     setBlackout(false, true);
+    // 영상 소리 자동 결정: 오디오 트랙 있으면 켜고 음악 일시정지, 없으면 음악 유지
+    if (v.hasAudio === true) setVideoSound(true);
+    else if (v.hasAudio === false) setVideoSound(false);
+    else {
+      // 아직 모름: 영상 소리는 꺼 두되 음악은 건드리지 않고, 감지 후 결정
+      videoSoundOn = false;
+      fadeTo(videoGain, MIN_GAIN, DUCK_FADE);
+      updateVideoSoundButton();
+      detectVideoAudio(v, shownEl, token);
+    }
   } else {
     // pdf / ppt
     let dataURL, numPages;
@@ -1167,3 +1222,31 @@ async function load() {
 }
 
 load();
+
+// ── 자가 시험용 훅 (UI에 나타나지 않음) ───────────────
+window.__mc = {
+  addVisualFiles,
+  addSoundFiles,
+  goVisualById: (id) => goVisual(getVisual(id)),
+  setVideoSound,
+  state: () => ({
+    insts: allInstances.size,
+    playToken,
+    visualToken,
+    inst: inst ? { id: inst.snd.id, name: inst.snd.name, state: inst.state, t: inst.audio.currentTime, paused: inst.audio.paused } : null,
+    liveVisualId,
+    livePdf: livePdf ? { ...livePdf } : null,
+    activeKind,
+    blackout,
+    videoSoundOn,
+    autoPausedSoundId,
+    videoGainValue: videoGain.gain.value,
+    audioCtxState: audioCtx.state,
+    selectedSoundId,
+    selectedVisualId,
+    focusedPanel,
+    soundCount: sounds.length,
+    visualCount: visuals.length,
+    visuals: visuals.map(v => ({ id: v.id, name: v.name, kind: v.kind, loop: v.loop, missing: v.missing })),
+  }),
+};
