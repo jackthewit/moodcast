@@ -652,11 +652,13 @@ async function goVisual(v) {
     }
   } else {
     // pdf / ppt
-    let dataURL, numPages;
+    let dataURL, numPages, startPage;
     try {
       const entry = await ensurePdfDoc(v);
       numPages = entry.numPages;
-      dataURL = await renderPdfPage(v, 1);
+      // 마지막으로 보던 페이지 유지 (영상에 갔다 돌아와도 이어서)
+      startPage = Math.min(Math.max(v.lastPage || 1, 1), numPages);
+      dataURL = await renderPdfPage(v, startPage);
     } catch (err) {
       if (token === visualToken) alert(String(err.message || err));
       return;
@@ -664,11 +666,11 @@ async function goVisual(v) {
     if (token !== visualToken) return;
     setVideoSound(false);
     liveVisualId = v.id;
-    livePdf = { visualId: v.id, page: 1, numPages };
+    livePdf = { visualId: v.id, page: startPage, numPages };
     showPreviewImage(dataURL, false);
     sendOutput({ kind: 'image', dataURL, fade: CROSSFADE_VIDEO });
     setBlackout(false, true);
-    prerenderAdjacent(v, 1, numPages);
+    prerenderAdjacent(v, startPage, numPages);
   }
 
   renderVisualList();
@@ -690,6 +692,8 @@ async function changePage(delta) {
   } catch { return; }
   if (token !== visualToken || !livePdf || livePdf.visualId !== v.id) return;
   livePdf.page = target;
+  v.lastPage = target;
+  saveState();
   showPreviewImage(dataURL, true);
   sendOutput({ kind: 'image', dataURL, fade: CROSSFADE_PAGE });
   updatePptNav();
@@ -905,7 +909,7 @@ window.addEventListener('keydown', (e) => {
     case ' ':
       e.preventDefault();
       if (focusedPanel === 'sound') toggleSelectedSound();
-      else if (livePdf) changePage(1); // 프리젠터의 넘김 버튼 호환
+      else goVisual(getVisual(selectedVisualId)); // 스페이스 = 영상 전환
       break;
     case 'ArrowUp':
       e.preventDefault();
@@ -1142,7 +1146,7 @@ function saveState() {
       masterVolume,
       outputDeviceId: currentSinkId,
       outputDeviceLabel: savedSinkLabel,
-      visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath })),
+      visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath, lastPage: v.lastPage })),
       userSounds: sounds.filter(s => s.kind === 'file').map(s => ({ path: s.path, name: s.name, loop: s.loop })),
       bundledLoops: Object.fromEntries(
         sounds.filter(s => s.kind === 'bundled').map(s => [window.api.basename(s.path), s.loop])
@@ -1194,7 +1198,7 @@ async function load() {
       const missing = !(await window.api.fileExists(v.path));
       visuals.push({
         id: nextVisualId++, path: v.path, name: v.name || window.api.basename(v.path),
-        kind: v.kind, loop: v.loop ?? (v.kind === 'video'), missing,
+        kind: v.kind, loop: v.loop ?? (v.kind === 'video'), missing, lastPage: v.lastPage,
         pdfPath: v.pdfPath && (await window.api.fileExists(v.pdfPath)) ? v.pdfPath : null,
       });
     }
