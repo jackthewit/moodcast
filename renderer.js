@@ -740,15 +740,126 @@ const vEmptyEl = document.getElementById('vEmpty');
 
 const KIND_ICON = { video: '🎞', pdf: '📄', ppt: '📊' };
 
-// 종류별 그룹 (표시 순서 = 그룹 순서)
-const VISUAL_GROUPS = [
-  { label: '🎞 영상', match: (v) => v.kind === 'video' },
-  { label: '📄 PPT · 문서', match: (v) => v.kind !== 'video' },
-];
+// ── 폴더 (이동식이 아니라 한 화면에 전부 보이는 구역) ──
+let folders = [];        // [{ id, name }]
+let nextFolderId = 1;
+const DEFAULT_FOLDERS = ['로고', '배경', 'PPT'];
+function ensureDefaultFolders() {
+  if (!folders.length) folders = DEFAULT_FOLDERS.map((name) => ({ id: nextFolderId++, name }));
+}
+function folderByName(name) { return folders.find((f) => f.name === name); }
+function defaultFolderFor(v) {
+  // 이름·종류로 기본 폴더 추정: 문서 → PPT, 이름에 「로고」 → 로고, 그 외 영상 → 배경
+  if (v.kind !== 'video') return folderByName('PPT') || folders[folders.length - 1];
+  // 맥 파일 이름은 자모 분해형(NFD)일 수 있어 비교 전에 정규화
+  const n = String(v.name || '').normalize('NFC');
+  if (/로고|logo/i.test(n)) return folderByName('로고') || folders[0];
+  return folderByName('배경') || folders[0];
+}
+function assignFolder(v) {
+  if (!folders.some((f) => f.id === v.folderId)) v.folderId = defaultFolderFor(v).id;
+}
 function displayOrderedVisuals() {
   const out = [];
-  for (const g of VISUAL_GROUPS) out.push(...visuals.filter(g.match));
+  for (const f of folders) out.push(...visuals.filter((v) => v.folderId === f.id));
   return out;
+}
+
+// ── 우클릭 메뉴: 폴더로 이동 ──────────────────────────
+let ctxEl = null;
+function closeCtxMenu() { if (ctxEl) { ctxEl.remove(); ctxEl = null; } }
+window.addEventListener('mousedown', (e) => { if (ctxEl && !ctxEl.contains(e.target)) closeCtxMenu(); });
+function showMoveMenu(v, x, y) {
+  closeCtxMenu();
+  ctxEl = document.createElement('div');
+  ctxEl.className = 'ctx-menu';
+  const title = document.createElement('div');
+  title.className = 'ctx-title';
+  title.textContent = v.name;
+  ctxEl.appendChild(title);
+  for (const f of folders) {
+    const it = document.createElement('div');
+    it.className = 'ctx-item' + (v.folderId === f.id ? ' on' : '');
+    it.textContent = `📁 ${f.name}${v.folderId === f.id ? '  ✓' : ''}`;
+    it.addEventListener('click', () => {
+      v.folderId = f.id;
+      closeCtxMenu();
+      renderVisualList();
+      saveState();
+    });
+    ctxEl.appendChild(it);
+  }
+  document.body.appendChild(ctxEl);
+  placeCtxMenu(x, y);
+}
+function placeCtxMenu(x, y) {
+  const r = ctxEl.getBoundingClientRect();
+  ctxEl.style.left = `${Math.min(x, window.innerWidth - r.width - 8)}px`;
+  ctxEl.style.top = `${Math.min(y, window.innerHeight - r.height - 8)}px`;
+}
+
+// 폴더 머리 우클릭: 이름 바꾸기 / (비어 있으면) 삭제
+function showFolderMenu(f, x, y) {
+  closeCtxMenu();
+  ctxEl = document.createElement('div');
+  ctxEl.className = 'ctx-menu';
+  const title = document.createElement('div');
+  title.className = 'ctx-title';
+  title.textContent = `📁 ${f.name}`;
+  ctxEl.appendChild(title);
+
+  const ren = document.createElement('div');
+  ren.className = 'ctx-item';
+  ren.textContent = '✏️ 이름 바꾸기';
+  ren.addEventListener('click', async () => {
+    closeCtxMenu();
+    const name = await askText('폴더 이름', f.name);
+    if (!name || name === f.name) return;
+    if (folderByName(name)) { alert('같은 이름의 폴더가 이미 있습니다.'); return; }
+    f.name = name;
+    renderVisualList();
+    saveState();
+  });
+  ctxEl.appendChild(ren);
+
+  const del = document.createElement('div');
+  del.className = 'ctx-item';
+  del.textContent = '🗑 폴더 삭제';
+  del.addEventListener('click', () => {
+    closeCtxMenu();
+    if (visuals.some((v) => v.folderId === f.id)) { alert('비어 있는 폴더만 삭제할 수 있습니다.\n안의 항목을 먼저 다른 폴더로 옮겨 주세요.'); return; }
+    if (folders.length <= 1) { alert('폴더는 최소 1개 있어야 합니다.'); return; }
+    folders = folders.filter((x) => x.id !== f.id);
+    renderVisualList();
+    saveState();
+  });
+  ctxEl.appendChild(del);
+
+  document.body.appendChild(ctxEl);
+  placeCtxMenu(x, y);
+}
+
+// ── 이름 입력 창 (Electron은 window.prompt 미지원) ────
+function askText(label, initial) {
+  return new Promise((resolve) => {
+    const ov = document.createElement('div');
+    ov.className = 'modal-ov';
+    ov.innerHTML = `<div class="modal"><div class="m-label"></div><input class="m-input" type="text" maxlength="20"/><div class="m-btns"><button class="m-cancel">취소</button><button class="m-ok primary">확인</button></div></div>`;
+    ov.querySelector('.m-label').textContent = label;
+    const input = ov.querySelector('.m-input');
+    if (initial) { input.value = initial; setTimeout(() => input.select(), 0); }
+    const done = (val) => { ov.remove(); resolve(val); };
+    ov.querySelector('.m-ok').addEventListener('click', () => done(input.value.trim()));
+    ov.querySelector('.m-cancel').addEventListener('click', () => done(null));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') done(input.value.trim());
+      else if (e.key === 'Escape') done(null);
+      e.stopPropagation();
+    });
+    ov.addEventListener('mousedown', (e) => { if (e.target === ov) done(null); });
+    document.body.appendChild(ov);
+    input.focus();
+  });
 }
 
 // ── 썸네일 (아이콘 보기용) ────────────────────────────
@@ -828,13 +939,18 @@ function renderVisualList() {
   vEmptyEl.classList.toggle('hidden', visuals.length > 0);
   vlistEl.innerHTML = '';
   let num = 0;
-  for (const g of VISUAL_GROUPS) {
-    const items = visuals.filter(g.match);
-    if (!items.length) continue;
+  for (const f of folders) {
+    const items = visuals.filter((v) => v.folderId === f.id);
     const head = document.createElement('div');
     head.className = 'cat-header';
-    head.textContent = g.label;
+    head.textContent = `📁 ${f.name}` + (items.length ? ` (${items.length})` : '');
+    head.title = '우클릭: 이름 바꾸기 · 삭제';
+    head.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showFolderMenu(f, e.clientX, e.clientY);
+    });
     vlistEl.appendChild(head);
+    if (!items.length) continue;
 
     if (visualView === 'grid') {
       const grid = document.createElement('div');
@@ -883,8 +999,14 @@ function renderVisualList() {
         nm.textContent = v.missing ? `${v.name} (파일 없음)` : v.name;
         nm.title = v.name;
         tile.appendChild(nm);
+        tile.title = `${v.name}\n우클릭: 폴더 이동`;
         tile.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
         tile.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
+        tile.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          focusPanel('visual'); selectVisual(v.id);
+          showMoveMenu(v, e.clientX, e.clientY);
+        });
         grid.appendChild(tile);
       }
       vlistEl.appendChild(grid);
@@ -907,8 +1029,14 @@ function renderVisualList() {
           row.appendChild(badge);
         }
         if (v.kind === 'video') row.appendChild(makeLoopBtn(v));
+        row.title = '우클릭: 폴더 이동';
         row.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
         row.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
+        row.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          focusPanel('visual'); selectVisual(v.id);
+          showMoveMenu(v, e.clientX, e.clientY);
+        });
         vlistEl.appendChild(row);
       }
     }
@@ -942,9 +1070,10 @@ async function addVisualFiles(paths) {
     else if (pptExt.test(p)) kind = 'ppt';
     if (!kind) continue;
     const v = {
-      id: nextVisualId++, path: p, name: window.api.basename(p),
+      id: nextVisualId++, path: p, name: window.api.basename(p).normalize('NFC'),
       kind, loop: kind === 'video', missing: false, pdfPath: null,
     };
+    assignFolder(v);
     visuals.push(v);
     if (!firstNew) firstNew = v.id;
     // PPT는 추가 즉시 변환 시도 (행사 직전에 변환 실패를 미리 알 수 있게)
@@ -1260,6 +1389,14 @@ document.getElementById('btnAddVisual').addEventListener('click', async () => {
   if (paths.length) addVisualFiles(paths);
 });
 document.getElementById('btnDelVisual').addEventListener('click', deleteSelectedVisual);
+document.getElementById('btnAddFolder').addEventListener('click', async () => {
+  const name = await askText('새 폴더 이름');
+  if (!name) return;
+  if (folderByName(name)) { alert('같은 이름의 폴더가 이미 있습니다.'); return; }
+  folders.push({ id: nextFolderId++, name });
+  renderVisualList();
+  saveState();
+});
 document.getElementById('btnGoVisual').addEventListener('click', () => goVisual(getVisual(selectedVisualId)));
 document.getElementById('btnBlack').addEventListener('click', () => setBlackout(!blackout));
 
@@ -1298,7 +1435,8 @@ function saveState() {
       visualView,
       outputDeviceId: currentSinkId,
       outputDeviceLabel: savedSinkLabel,
-      visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath, lastPage: v.lastPage })),
+      folders: folders.map(f => ({ id: f.id, name: f.name })),
+      visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath, lastPage: v.lastPage, folderId: v.folderId })),
       userSounds: sounds.filter(s => s.kind === 'file').map(s => ({ path: s.path, name: s.name, loop: s.loop })),
       bundledLoops: Object.fromEntries(
         sounds.filter(s => s.kind === 'bundled').map(s => [window.api.basename(s.path), s.loop])
@@ -1312,6 +1450,13 @@ async function load() {
   const lib = await window.api.libraryManifest();
   const state = await window.api.loadState();
   const bundledLoops = state?.bundledLoops || {};
+
+  // 폴더 복원 (없으면 기본 3개: 로고 / 배경 / PPT)
+  if (Array.isArray(state?.folders) && state.folders.length) {
+    folders = state.folders.map((f) => ({ id: f.id, name: f.name }));
+    nextFolderId = Math.max(...folders.map((f) => f.id)) + 1;
+  }
+  ensureDefaultFolders();
 
   if (lib && lib.manifest?.bundled) {
     for (const item of lib.manifest.bundled) {
@@ -1350,11 +1495,14 @@ async function load() {
 
     for (const v of state.visuals || []) {
       const missing = !(await window.api.fileExists(v.path));
-      visuals.push({
-        id: nextVisualId++, path: v.path, name: v.name || window.api.basename(v.path),
+      const nv = {
+        id: nextVisualId++, path: v.path, name: (v.name || window.api.basename(v.path)).normalize('NFC'),
         kind: v.kind, loop: v.loop ?? (v.kind === 'video'), missing, lastPage: v.lastPage,
+        folderId: v.folderId,
         pdfPath: v.pdfPath && (await window.api.fileExists(v.pdfPath)) ? v.pdfPath : null,
-      });
+      };
+      assignFolder(nv);
+      visuals.push(nv);
     }
   }
 
@@ -1394,6 +1542,7 @@ window.__mc = {
     inst: inst ? { id: inst.snd.id, name: inst.snd.name, state: inst.state, t: inst.audio.currentTime, paused: inst.audio.paused } : null,
     liveVisualId,
     visualView,
+    folders: folders.map(f => ({ ...f })),
     livePdf: livePdf ? { ...livePdf } : null,
     activeKind,
     blackout,
@@ -1406,6 +1555,6 @@ window.__mc = {
     focusedPanel,
     soundCount: sounds.length,
     visualCount: visuals.length,
-    visuals: visuals.map(v => ({ id: v.id, name: v.name, kind: v.kind, loop: v.loop, missing: v.missing })),
+    visuals: visuals.map(v => ({ id: v.id, name: v.name, kind: v.kind, loop: v.loop, missing: v.missing, folderId: v.folderId })),
   }),
 };

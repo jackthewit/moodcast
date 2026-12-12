@@ -106,9 +106,9 @@ select, input[type="range"] {
 /* ── 아이콘(격자) 보기 ────────────────────── */
 .vgrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
-  gap: 8px;
-  padding: 8px 12px 12px;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 5px;
+  padding: 6px 10px 10px;
 }
 .vtile {
   border-radius: 9px;
@@ -140,36 +140,100 @@ select, input[type="range"] {
   transition: opacity 0.25s ease;
 }
 .vtile .tthumb img.thumb.ready { opacity: 1; }
-.vtile .ticon { font-size: 30px; opacity: 0.7; }
+.vtile .ticon { font-size: 19px; opacity: 0.7; }
 .vtile .tlive {
   position: absolute;
-  left: 5px;
-  top: 5px;
+  left: 3px;
+  top: 3px;
   background: var(--green);
   color: #06230f;
-  font-size: 10px;
+  font-size: 8.5px;
   font-weight: 900;
-  padding: 1px 6px;
-  border-radius: 5px;
-  letter-spacing: 0.5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  letter-spacing: 0.4px;
 }
 .vtile .loop-btn {
   position: absolute;
-  right: 4px;
-  top: 4px;
+  right: 2px;
+  top: 2px;
   margin: 0;
+  font-size: 10px;
+  padding: 0 3px;
+  line-height: 1.5;
 }
 .vtile .tname {
-  font-size: 11.5px;
-  line-height: 1.3;
-  padding: 6px 8px 7px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  font-size: 10px;
+  line-height: 1.25;
+  padding: 4px 5px 5px;
+  white-space: nowrap;
   overflow: hidden;
-  word-break: break-all;
-  min-height: 2.6em;
+  text-overflow: ellipsis;
 }
+
+/* ── 우클릭 메뉴 (폴더 이동) ───────────────── */
+.ctx-menu {
+  position: fixed;
+  z-index: 100;
+  min-width: 170px;
+  background: #22242b;
+  border: 1px solid #34363f;
+  border-radius: 9px;
+  padding: 5px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+}
+.ctx-menu .ctx-title {
+  font-size: 11px;
+  color: var(--dim);
+  padding: 4px 9px 6px;
+  border-bottom: 1px solid #2d2f37;
+  margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 230px;
+}
+.ctx-menu .ctx-item {
+  font-size: 13px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ctx-menu .ctx-item:hover { background: #2c3a52; }
+.ctx-menu .ctx-item.on { color: var(--accent); font-weight: 700; }
+
+/* ── 이름 입력 창 ─────────────────────────── */
+.modal-ov {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgba(0,0,0,0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.modal {
+  background: #22242b;
+  border: 1px solid #34363f;
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 260px;
+  box-shadow: 0 16px 48px rgba(0,0,0,0.55);
+}
+.modal .m-label { font-size: 13px; margin-bottom: 9px; }
+.modal .m-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #16181d;
+  border: 1px solid #3a3d47;
+  border-radius: 7px;
+  color: var(--fg);
+  font-size: 14px;
+  padding: 7px 9px;
+  outline: none;
+}
+.modal .m-input:focus { border-color: var(--accent); }
+.modal .m-btns { display: flex; gap: 7px; justify-content: flex-end; margin-top: 11px; }
 
 /* ── 미리보기 ────────────────────────────── */
 #preview {
