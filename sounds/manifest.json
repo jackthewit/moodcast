@@ -191,6 +191,56 @@
       }
     },
     {
+      "file": "trot_bus_medley.mp3",
+      "category": "뽕짝·트로트",
+      "name": "관광버스 메들리 (145bpm)",
+      "memo": "뽕짝 — 쿵짝 비트·신디 브라스",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "trot_neon_disco.mp3",
+      "category": "뽕짝·트로트",
+      "name": "네온 뽕짝 디스코 (138bpm)",
+      "memo": "뽕짝 — 트로트+디스코 퓨전",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "trot_saxophone.mp3",
+      "category": "뽕짝·트로트",
+      "name": "색소폰 뽕짝 (135bpm)",
+      "memo": "뽕짝 — 색소폰 리드·흥겨움",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "trot_organ_party.mp3",
+      "category": "뽕짝·트로트",
+      "name": "전자올겐 파티 (142bpm)",
+      "memo": "뽕짝 — 전자오르간 메들리풍",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "trot_hyper.mp3",
+      "category": "뽕짝·트로트",
+      "name": "초고속 뽕짝 (155bpm)",
+      "memo": "뽕짝 — 최고 흥·축제 절정",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
       "file": "ceremony_opening_fanfare.mp3",
       "category": "의전·격식",
       "name": "개회 팡파레",
