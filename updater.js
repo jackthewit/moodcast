@@ -61,14 +61,22 @@ function create({ app, isBusy, onStatus }) {
   const dir = path.join(app.getPath('userData'), 'updates');
   const packaged = app.isPackaged || !!process.env.MC_UPDATE_FEED;
   const st = { state: 'idle', current: app.getVersion(), latest: null, progress: 0, message: '' };
+  const pendingFile = path.join(dir, 'pending.json');
   let prepared = null;   // { version, kind: 'mac'|'win', path }
   let installing = false;
   let busyFlag = false;
+  let failedVersion = null; // 설치했는데 적용이 안 된 버전 — 같은 버전을 되풀이해 설치하지 않음(무한 교체 방지)
   let timers = [];
 
   const set = (patch) => { Object.assign(st, patch); try { onStatus && onStatus({ ...st, prepared: prepared ? prepared.version : null }); } catch (_) {} };
 
   function cleanupOld() {
+    // 직전에 설치한 업데이트가 실제로 적용됐는지 확인
+    try {
+      const p = JSON.parse(fs.readFileSync(pendingFile, 'utf-8'));
+      fs.rmSync(pendingFile, { force: true });
+      if (cmpVer(st.current, p.to) < 0) failedVersion = p.to;
+    } catch (_) {}
     try {
       for (const n of fs.readdirSync(dir)) {
         if (/^\d+\.\d+\.\d+/.test(n) && cmpVer(n, st.current) <= 0) fs.rmSync(path.join(dir, n), { recursive: true, force: true });
@@ -87,6 +95,10 @@ function create({ app, isBusy, onStatus }) {
       const info = JSON.parse((await request(`${feed}${feed.includes('?') ? '&' : '?'}t=${Date.now()}`, { timeoutMs: 20000 })).toString('utf-8'));
       if (!info || !info.version) throw new Error('배포 정보가 이상해요');
       if (cmpVer(info.version, st.current) <= 0) { set({ state: 'latest', latest: info.version, message: '' }); return; }
+      if (failedVersion && cmpVer(info.version, failedVersion) <= 0) {
+        set({ state: 'error', latest: info.version, message: `${failedVersion} 설치가 적용되지 않아 같은 버전은 다시 설치하지 않아요` });
+        return;
+      }
       const f = info.files && info.files[platformKey];
       if (!f || !f.url) throw new Error(`${info.version}에 이 컴퓨터(${platformKey})용 파일이 없어요`);
       set({ latest: info.version });
@@ -146,6 +158,7 @@ function create({ app, isBusy, onStatus }) {
       const cur = macAppPath();
       if (!cur.endsWith('.app')) return false;
       try { fs.accessSync(path.dirname(cur), fs.constants.W_OK); } catch (_) { return false; }
+      try { fs.writeFileSync(pendingFile, JSON.stringify({ from: st.current, to: prepared.version, at: new Date().toISOString() })); } catch (_) {}
       const script = path.join(dir, 'swap.sh');
       fs.writeFileSync(script, [
         '#!/bin/bash',
@@ -168,6 +181,7 @@ function create({ app, isBusy, onStatus }) {
       const child = spawn('/bin/bash', [script, String(process.pid), cur, prepared.path, path.join(dir, 'swap.log'), reopen ? '1' : '0'], { detached: true, stdio: 'ignore' });
       child.unref();
     } else {
+      try { fs.writeFileSync(pendingFile, JSON.stringify({ from: st.current, to: prepared.version, at: new Date().toISOString() })); } catch (_) {}
       const args = reopen ? ['/S', '--updated', '--force-run'] : ['/S', '--updated'];
       const child = spawn(prepared.path, args, { detached: true, stdio: 'ignore', windowsHide: true });
       child.unref();
