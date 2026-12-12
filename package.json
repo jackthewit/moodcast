@@ -1,6 +1,6 @@
 {
   "name": "moodcast",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "패션쇼 진행용 초간단 영상+음향 올인원 플레이어",
   "author": "yujaegyun",
   "main": "main.js",
