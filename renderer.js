@@ -410,6 +410,7 @@ async function loadDurations() {
 // ══════════════════════════════════════════════════════
 let visuals = []; // {id, path, name, kind:'video'|'pdf'|'ppt', loop, missing, pdfPath|null}
 let selectedVisualId = null;
+let visualView = 'list'; // 'list' | 'grid'(아이콘)
 let liveVisualId = null;
 let nextVisualId = 1;
 let visualToken = 0; // 전환 세대 토큰 — 중복 전환 방지
@@ -524,8 +525,9 @@ function showPreviewVideo(url, loop) {
   cur.classList.remove('show');
   for (const im of pvImages) im.classList.remove('show');
   // 이전 영상은 페이드가 끝난 뒤 완전히 정지 (리소스·소리 누수 방지)
+  // 반드시 "그때도 숨겨져 있는" 레이어만 정리 — 그새 새 영상이 틀어진 레이어를 지우면 검은 화면이 됨
   setTimeout(() => {
-    if (pvVideos[pvVideoIdx] !== next) { try { cur.pause(); cur.removeAttribute('src'); cur.load(); } catch {} }
+    if (!cur.classList.contains('show')) { try { cur.pause(); cur.removeAttribute('src'); cur.load(); } catch {} }
   }, CROSSFADE_VIDEO * 1000 + 100);
   pvVideoIdx = 1 - pvVideoIdx;
   activeKind = 'video';
@@ -544,7 +546,9 @@ function showPreviewImage(dataURL, fast) {
   if (activeKind === 'video') {
     for (const v of pvVideos) {
       v.classList.remove('show');
-      setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, 1100);
+      setTimeout(() => {
+        if (!v.classList.contains('show')) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }
+      }, 1100);
     }
   }
   pvImageIdx = 1 - pvImageIdx;
@@ -555,7 +559,9 @@ function showPreviewImage(dataURL, fast) {
 function clearPreviewToBlack() {
   for (const v of pvVideos) {
     v.classList.remove('show');
-    setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, 1100);
+    setTimeout(() => {
+      if (!v.classList.contains('show')) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }
+    }, 1100);
   }
   for (const im of pvImages) im.classList.remove('show');
   activeKind = null;
@@ -615,7 +621,10 @@ async function goVisual(v) {
   lastGoTarget = v.id;
 
   // 이미 송출 중인 영상/문서를 다시 Enter → 무시 (행사 중 실수로 처음부터 다시 나가는 사고 방지)
-  if (liveVisualId === v.id && activeKind != null) return;
+  // 단, 영상 레이어가 실제로 살아 있을 때만 — 어떤 이유로든 화면이 꺼져 있으면 다시 틀 수 있어야 함
+  const liveHealthy = activeKind !== 'video'
+    || pvVideos.some((el) => el.classList.contains('show') && el.getAttribute('src'));
+  if (liveVisualId === v.id && activeKind != null && liveHealthy) return;
 
   const token = ++visualToken;
 
@@ -731,68 +740,194 @@ const vEmptyEl = document.getElementById('vEmpty');
 
 const KIND_ICON = { video: '🎞', pdf: '📄', ppt: '📊' };
 
+// 종류별 그룹 (표시 순서 = 그룹 순서)
+const VISUAL_GROUPS = [
+  { label: '🎞 영상', match: (v) => v.kind === 'video' },
+  { label: '📄 PPT · 문서', match: (v) => v.kind !== 'video' },
+];
+function displayOrderedVisuals() {
+  const out = [];
+  for (const g of VISUAL_GROUPS) out.push(...visuals.filter(g.match));
+  return out;
+}
+
+// ── 썸네일 (아이콘 보기용) ────────────────────────────
+const thumbCache = new Map();   // visual.id → dataURL | null(실패)
+const thumbPending = new Set();
+function requestThumb(v) {
+  if (v.missing || thumbCache.has(v.id) || thumbPending.has(v.id)) return;
+  thumbPending.add(v.id);
+  makeThumb(v).then((url) => {
+    thumbPending.delete(v.id);
+    thumbCache.set(v.id, url || null);
+    if (!url) return;
+    const img = vlistEl.querySelector(`.vtile[data-vid="${v.id}"] img.thumb`);
+    if (img) { img.src = url; img.classList.add('ready'); }
+  }).catch(() => { thumbPending.delete(v.id); thumbCache.set(v.id, null); });
+}
+async function makeThumb(v) {
+  if (v.kind === 'video') return makeVideoThumb(v);
+  const { doc } = await ensurePdfDoc(v);
+  const page = await doc.getPage(1);
+  const vp1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 240 / vp1.width });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width);
+  c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  return c.toDataURL('image/jpeg', 0.72);
+}
+function makeVideoThumb(v) {
+  return new Promise((resolve) => {
+    const el = document.createElement('video');
+    el.muted = true;
+    el.preload = 'auto';
+    el.src = window.api.fileURL(v.path);
+    const done = (url) => { try { el.removeAttribute('src'); el.load(); } catch {} resolve(url); };
+    el.addEventListener('error', () => done(null), { once: true });
+    el.addEventListener('loadedmetadata', () => {
+      try { el.currentTime = Math.min(1, (el.duration || 2) / 2); } catch { done(null); }
+    }, { once: true });
+    el.addEventListener('seeked', () => {
+      try {
+        const w = 240;
+        const h = Math.max(2, Math.round(w * el.videoHeight / Math.max(1, el.videoWidth)));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(el, 0, 0, w, h);
+        done(c.toDataURL('image/jpeg', 0.72));
+      } catch { done(null); }
+    }, { once: true });
+    setTimeout(() => done(null), 8000);
+  });
+}
+
+function makeLoopBtn(v) {
+  const loopBtn = document.createElement('button');
+  loopBtn.className = 'loop-btn' + (v.loop ? ' on' : '');
+  loopBtn.textContent = '🔁';
+  loopBtn.title = v.loop ? '반복 켜짐 (누르면 끔)' : '반복 꺼짐 (누르면 켬)';
+  loopBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    v.loop = !v.loop;
+    // 지금 송출 중이면 즉시 반영
+    if (v.id === liveVisualId && activeKind === 'video') {
+      for (const pv of pvVideos) if (pv.classList.contains('show')) pv.loop = v.loop;
+      sendOutput({ kind: 'setloop', loop: v.loop });
+    }
+    renderVisualList();
+    saveState();
+  });
+  return loopBtn;
+}
+
 function renderVisualList() {
   vEmptyEl.classList.toggle('hidden', visuals.length > 0);
   vlistEl.innerHTML = '';
-  visuals.forEach((v, i) => {
-    const row = document.createElement('div');
-    row.className = 'row' + (v.id === selectedVisualId ? ' selected' : '')
-      + (v.id === liveVisualId ? ' live' : '') + (v.missing ? ' missing' : '');
-    row.dataset.vid = v.id;
-    row.innerHTML = `
-      <span class="c-num mono">${i + 1}</span>
-      <span class="c-icon">${KIND_ICON[v.kind] || '🎞'}</span>
-      <span class="c-name"><span class="nm">${escapeHtml(v.name)}</span>${v.missing ? '<span class="memo">파일을 찾을 수 없습니다</span>' : ''}</span>
-    `;
-    if (v.id === liveVisualId) {
-      const badge = document.createElement('span');
-      badge.className = 'c-live';
-      badge.textContent = 'LIVE';
-      row.appendChild(badge);
-    }
-    if (v.kind === 'video') {
-      const loopBtn = document.createElement('button');
-      loopBtn.className = 'loop-btn' + (v.loop ? ' on' : '');
-      loopBtn.textContent = '🔁';
-      loopBtn.title = v.loop ? '반복 켜짐 (누르면 끔)' : '반복 꺼짐 (누르면 켬)';
-      loopBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        v.loop = !v.loop;
-        // 지금 송출 중이면 즉시 반영
-        if (v.id === liveVisualId && activeKind === 'video') {
-          for (const pv of pvVideos) if (pv.classList.contains('show')) pv.loop = v.loop;
-          sendOutput({ kind: 'setloop', loop: v.loop });
+  let num = 0;
+  for (const g of VISUAL_GROUPS) {
+    const items = visuals.filter(g.match);
+    if (!items.length) continue;
+    const head = document.createElement('div');
+    head.className = 'cat-header';
+    head.textContent = g.label;
+    vlistEl.appendChild(head);
+
+    if (visualView === 'grid') {
+      const grid = document.createElement('div');
+      grid.className = 'vgrid';
+      for (const v of items) {
+        num++;
+        const tile = document.createElement('div');
+        tile.className = 'vtile' + (v.id === selectedVisualId ? ' selected' : '')
+          + (v.id === liveVisualId ? ' live' : '') + (v.missing ? ' missing' : '');
+        tile.dataset.vid = v.id;
+        const thumb = document.createElement('div');
+        thumb.className = 'tthumb';
+        const cached = thumbCache.get(v.id);
+        if (cached) {
+          const img = document.createElement('img');
+          img.className = 'thumb ready';
+          img.alt = '';
+          img.src = cached;
+          thumb.appendChild(img);
+        } else if (!v.missing && cached !== null) {
+          const img = document.createElement('img');
+          img.className = 'thumb';
+          img.alt = '';
+          thumb.appendChild(img);
+          const icon = document.createElement('span');
+          icon.className = 'ticon';
+          icon.textContent = KIND_ICON[v.kind] || '🎞';
+          thumb.appendChild(icon);
+          requestThumb(v);
+        } else {
+          const icon = document.createElement('span');
+          icon.className = 'ticon';
+          icon.textContent = KIND_ICON[v.kind] || '🎞';
+          thumb.appendChild(icon);
         }
-        renderVisualList();
-        saveState();
-      });
-      row.appendChild(loopBtn);
+        if (v.id === liveVisualId) {
+          const badge = document.createElement('span');
+          badge.className = 'tlive';
+          badge.textContent = 'LIVE';
+          thumb.appendChild(badge);
+        }
+        if (v.kind === 'video') thumb.appendChild(makeLoopBtn(v));
+        tile.appendChild(thumb);
+        const nm = document.createElement('div');
+        nm.className = 'tname';
+        nm.textContent = v.missing ? `${v.name} (파일 없음)` : v.name;
+        nm.title = v.name;
+        tile.appendChild(nm);
+        tile.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
+        tile.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
+        grid.appendChild(tile);
+      }
+      vlistEl.appendChild(grid);
+    } else {
+      for (const v of items) {
+        num++;
+        const row = document.createElement('div');
+        row.className = 'row' + (v.id === selectedVisualId ? ' selected' : '')
+          + (v.id === liveVisualId ? ' live' : '') + (v.missing ? ' missing' : '');
+        row.dataset.vid = v.id;
+        row.innerHTML = `
+          <span class="c-num mono">${num}</span>
+          <span class="c-icon">${KIND_ICON[v.kind] || '🎞'}</span>
+          <span class="c-name"><span class="nm">${escapeHtml(v.name)}</span>${v.missing ? '<span class="memo">파일을 찾을 수 없습니다</span>' : ''}</span>
+        `;
+        if (v.id === liveVisualId) {
+          const badge = document.createElement('span');
+          badge.className = 'c-live';
+          badge.textContent = 'LIVE';
+          row.appendChild(badge);
+        }
+        if (v.kind === 'video') row.appendChild(makeLoopBtn(v));
+        row.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
+        row.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
+        vlistEl.appendChild(row);
+      }
     }
-    row.addEventListener('click', () => {
-      focusPanel('visual');
-      selectVisual(v.id);
-    });
-    row.addEventListener('dblclick', () => {
-      focusPanel('visual');
-      selectVisual(v.id);
-      goVisual(v);
-    });
-    vlistEl.appendChild(row);
-  });
+  }
 }
 
 function selectVisual(id) {
   selectedVisualId = id;
   renderVisualList();
-  const row = vlistEl.querySelector(`.row[data-vid="${id}"]`);
-  if (row) row.scrollIntoView({ block: 'nearest' });
+  const el = vlistEl.querySelector(`[data-vid="${id}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
 }
 
 function moveVisualSelection(delta) {
   if (!visuals.length) return;
-  const idx = visuals.findIndex(v => v.id === selectedVisualId);
-  const nidx = idx < 0 ? 0 : Math.min(Math.max(idx + delta, 0), visuals.length - 1);
-  selectVisual(visuals[nidx].id);
+  const order = displayOrderedVisuals();
+  const idx = order.findIndex(v => v.id === selectedVisualId);
+  const nidx = idx < 0 ? 0 : Math.min(Math.max(idx + delta, 0), order.length - 1);
+  selectVisual(order[nidx].id);
 }
 
 async function addVisualFiles(paths) {
@@ -923,9 +1058,11 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'ArrowLeft':
       if (livePdf) { e.preventDefault(); changePage(-1); }
+      else if (focusedPanel === 'visual' && visualView === 'grid') { e.preventDefault(); moveVisualSelection(-1); }
       break;
     case 'ArrowRight':
       if (livePdf) { e.preventDefault(); changePage(1); }
+      else if (focusedPanel === 'visual' && visualView === 'grid') { e.preventDefault(); moveVisualSelection(1); }
       break;
     case 'PageUp': // 프리젠터 리모컨 (이전)
       e.preventDefault();
@@ -1125,6 +1262,20 @@ document.getElementById('btnAddVisual').addEventListener('click', async () => {
 document.getElementById('btnDelVisual').addEventListener('click', deleteSelectedVisual);
 document.getElementById('btnGoVisual').addEventListener('click', () => goVisual(getVisual(selectedVisualId)));
 document.getElementById('btnBlack').addEventListener('click', () => setBlackout(!blackout));
+
+// 목록 ↔ 아이콘 보기 전환
+const btnVView = document.getElementById('btnVView');
+function updateVViewBtn() {
+  btnVView.textContent = visualView === 'grid' ? '☰ 목록' : '⊞ 아이콘';
+}
+btnVView.addEventListener('click', () => {
+  visualView = visualView === 'grid' ? 'list' : 'grid';
+  updateVViewBtn();
+  renderVisualList();
+  const el = vlistEl.querySelector(`[data-vid="${selectedVisualId}"]`);
+  if (el) el.scrollIntoView({ block: 'nearest' });
+  saveState();
+});
 document.getElementById('btnPrevPage').addEventListener('click', () => changePage(-1));
 document.getElementById('btnNextPage').addEventListener('click', () => changePage(1));
 
@@ -1144,6 +1295,7 @@ function saveState() {
   saveTimer = setTimeout(() => {
     window.api.saveState({
       masterVolume,
+      visualView,
       outputDeviceId: currentSinkId,
       outputDeviceLabel: savedSinkLabel,
       visuals: visuals.map(v => ({ path: v.path, name: v.name, kind: v.kind, loop: v.loop, pdfPath: v.pdfPath, lastPage: v.lastPage })),
@@ -1177,6 +1329,8 @@ async function load() {
 
   // 2. 저장된 상태
   if (state) {
+    visualView = state.visualView === 'grid' ? 'grid' : 'list';
+    updateVViewBtn();
     masterVolume = state.masterVolume ?? 1.0;
     masterVolEl.value = Math.round(masterVolume * 100);
     masterVolVal.textContent = `${masterVolEl.value}%`;
@@ -1239,6 +1393,7 @@ window.__mc = {
     visualToken,
     inst: inst ? { id: inst.snd.id, name: inst.snd.name, state: inst.state, t: inst.audio.currentTime, paused: inst.audio.paused } : null,
     liveVisualId,
+    visualView,
     livePdf: livePdf ? { ...livePdf } : null,
     activeKind,
     blackout,

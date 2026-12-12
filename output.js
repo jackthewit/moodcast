@@ -42,7 +42,9 @@ function showImage(dataURL, fade) {
     for (const v of videos) {
       setFade(v, fade);
       v.classList.remove('show');
-      setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, fade * 1000 + 100);
+      setTimeout(() => {
+        if (!v.classList.contains('show')) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }
+      }, fade * 1000 + 100);
     }
   }
   imageIdx = 1 - imageIdx;
@@ -53,7 +55,9 @@ function clearAll(fade) {
   for (const v of videos) {
     setFade(v, fade);
     v.classList.remove('show');
-    setTimeout(() => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }, fade * 1000 + 100);
+    setTimeout(() => {
+      if (!v.classList.contains('show')) { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} }
+    }, fade * 1000 + 100);
   }
   for (const im of images) { setFade(im, fade); im.classList.remove('show'); }
   activeKind = null;
