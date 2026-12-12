@@ -221,34 +221,51 @@ async function convertWithSoffice(soffice, pptPath, dir, cached) {
 }
 
 // 맥: PowerPoint 또는 Keynote를 애플스크립트로 시켜 PDF로 저장 (처음 한 번 자동화 허용 창이 뜰 수 있음)
+// 샌드박스 앱이 한글·공백 경로에 바로 저장하지 못하는 경우가 있어(-50),
+// 영문 임시 경로에 저장한 뒤 캐시 자리로 옮긴다. 입력도 같은 이유로 임시 복사본을 쓴다.
 async function convertWithOsa(kind, pptPath, cached) {
+  // Office 샌드박스가 허락 없이 읽고 쓸 수 있는 자리(그룹 컨테이너)를 쓰면 「파일 액세스 부여」 창이 안 뜬다
+  const officeDir = path.join(app.getPath('home'), 'Library', 'Group Containers', 'UBF8T346G9.Office');
+  const base = (kind === 'powerpoint' && fs.existsSync(officeDir)) ? path.join(officeDir, 'mc_ppt') : '/tmp';
+  fs.mkdirSync(base, { recursive: true });
+  const tag = 'mc_ppt_' + Date.now();
+  const tmpIn = path.join(base, tag + path.extname(pptPath).toLowerCase());
+  const tmpOut = path.join(base, tag + '.pdf');
+  fs.copyFileSync(pptPath, tmpIn);
   const esc = (p) => p.replace(/"/g, '\\"');
   const script = kind === 'powerpoint'
     ? [
         'tell application "Microsoft PowerPoint"',
-        `  open (POSIX file "${esc(pptPath)}")`,
+        `  open (POSIX file "${esc(tmpIn)}")`,
         '  set pres to active presentation',
-        `  save pres in (POSIX file "${esc(cached)}") as save as PDF`,
+        `  save pres in (POSIX file "${esc(tmpOut)}") as save as PDF`,
         '  close pres saving no',
         'end tell',
       ].join('\n')
     : [
         'tell application "Keynote"',
-        `  open (POSIX file "${esc(pptPath)}")`,
+        `  open (POSIX file "${esc(tmpIn)}")`,
         '  repeat with i from 1 to 120',
         '    if (count of documents) > 0 then exit repeat',
         '    delay 0.5',
         '  end repeat',
         '  if (count of documents) = 0 then error "문서가 열리지 않았습니다"',
         '  set doc to front document',
-        `  export doc to (POSIX file "${esc(cached)}") as PDF`,
+        `  export doc to (POSIX file "${esc(tmpOut)}") as PDF`,
         '  close doc saving no',
         'end tell',
       ].join('\n');
-  await new Promise((resolve, reject) => {
-    execFile('/usr/bin/osascript', ['-e', script], { timeout: 180000 },
-      (err, _o, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve()));
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      execFile('/usr/bin/osascript', ['-e', script], { timeout: 180000 },
+        (err, _o, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve()));
+    });
+    if (!fs.existsSync(tmpOut)) throw new Error('변환 결과 PDF가 없습니다');
+    fs.copyFileSync(tmpOut, cached);
+  } finally {
+    try { fs.rmSync(tmpIn, { force: true }); } catch (_) {}
+    try { fs.rmSync(tmpOut, { force: true }); } catch (_) {}
+  }
 }
 
 // 윈도우: 설치된 PowerPoint를 COM으로 시켜 PDF로 저장
