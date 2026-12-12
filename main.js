@@ -163,7 +163,7 @@ function findSoffice() {
 ipcMain.handle('ppt:convert', async (_e, pptPath) => {
   try {
     const st = fs.statSync(pptPath);
-    const base = path.basename(pptPath).replace(/[^\w가-힣.-]+/g, '_');
+    const base = path.basename(pptPath).normalize('NFC').replace(/[^\w가-힣.-]+/g, '_');
     const cacheKey = `${base}_${st.size}_${Math.floor(st.mtimeMs)}`;
     const dir = pptCacheDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -224,6 +224,29 @@ async function convertWithSoffice(soffice, pptPath, dir, cached) {
 // 샌드박스 앱이 한글·공백 경로에 바로 저장하지 못하는 경우가 있어(-50),
 // 영문 임시 경로에 저장한 뒤 캐시 자리로 옮긴다. 입력도 같은 이유로 임시 복사본을 쓴다.
 async function convertWithOsa(kind, pptPath, cached) {
+  // 문서가 다 열리기 전에 저장이 돌면 PDF가 중간에서 잘린다(빈 쪽 포함).
+  // 열림 완료를 기다리고, 저장 뒤 쪽수가 슬라이드 수보다 적으면 더 기다렸다가 한 번 더 시도한다.
+  let lastErr = null;
+  for (const extraDelay of kind === 'powerpoint' ? [3, 10] : [0]) {
+    try {
+      await convertWithOsaOnce(kind, pptPath, cached, extraDelay);
+      return;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('변환 실패');
+}
+
+// PDF 바이트에서 쪽수를 대략 센다 (못 세면 0)
+function countPdfPages(buf) {
+  try {
+    const m = buf.toString('latin1').match(/\/Type\s*\/Page[^s]/g);
+    return m ? m.length : 0;
+  } catch (_) { return 0; }
+}
+
+async function convertWithOsaOnce(kind, pptPath, cached, extraDelay) {
   // Office 샌드박스가 허락 없이 읽고 쓸 수 있는 자리(그룹 컨테이너)를 쓰면 「파일 액세스 부여」 창이 안 뜬다
   const officeDir = path.join(app.getPath('home'), 'Library', 'Group Containers', 'UBF8T346G9.Office');
   const base = (kind === 'powerpoint' && fs.existsSync(officeDir)) ? path.join(officeDir, 'mc_ppt') : '/tmp';
@@ -238,8 +261,18 @@ async function convertWithOsa(kind, pptPath, cached) {
         'tell application "Microsoft PowerPoint"',
         `  open (POSIX file "${esc(tmpIn)}")`,
         '  set pres to active presentation',
+        '  set n to 0',
+        '  repeat with i from 1 to 240',
+        '    try',
+        '      set n to (count of slides of pres)',
+        '    end try',
+        '    if n > 0 then exit repeat',
+        '    delay 0.5',
+        '  end repeat',
+        `  delay ${extraDelay}`,
         `  save pres in (POSIX file "${esc(tmpOut)}") as save as PDF`,
         '  close pres saving no',
+        '  return n',
         'end tell',
       ].join('\n')
     : [
@@ -251,16 +284,23 @@ async function convertWithOsa(kind, pptPath, cached) {
         '  end repeat',
         '  if (count of documents) = 0 then error "문서가 열리지 않았습니다"',
         '  set doc to front document',
+        '  set n to (count of slides of doc)',
         `  export doc to (POSIX file "${esc(tmpOut)}") as PDF`,
         '  close doc saving no',
+        '  return n',
         'end tell',
       ].join('\n');
   try {
-    await new Promise((resolve, reject) => {
-      execFile('/usr/bin/osascript', ['-e', script], { timeout: 180000 },
-        (err, _o, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve()));
+    const stdout = await new Promise((resolve, reject) => {
+      execFile('/usr/bin/osascript', ['-e', script], { timeout: 300000 },
+        (err, out, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve(String(out || ''))));
     });
     if (!fs.existsSync(tmpOut)) throw new Error('변환 결과 PDF가 없습니다');
+    const slideCount = parseInt(stdout.trim(), 10) || 0;
+    const pageCount = countPdfPages(fs.readFileSync(tmpOut));
+    if (slideCount > 0 && pageCount > 0 && pageCount < slideCount) {
+      throw new Error(`변환이 중간에 잘렸습니다 (${slideCount}장 중 ${pageCount}쪽만 저장됨)`);
+    }
     fs.copyFileSync(tmpOut, cached);
   } finally {
     try { fs.rmSync(tmpIn, { force: true }); } catch (_) {}
