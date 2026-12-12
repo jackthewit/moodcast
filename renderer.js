@@ -1131,6 +1131,7 @@ function selectVisual(id) {
   renderVisualList();
   const el = vlistEl.querySelector(`[data-vid="${id}"]`);
   if (el) el.scrollIntoView({ block: 'nearest' });
+  updatePptStrip();
 }
 
 function moveVisualSelection(delta) {
@@ -1243,25 +1244,39 @@ async function renderStripThumb(v, pageNum) {
   stripThumbCache.set(key, url);
   return url;
 }
-function updatePptStrip() {
-  if (!livePdf) {
+async function updatePptStrip() {
+  // 송출 중인 PPT가 우선, 아니면 목록에서 고른 PPT를 미리 보기로
+  const selV = getVisual(selectedVisualId);
+  let v = null;
+  let numPages = 0;
+  if (selV && (selV.kind === 'pdf' || selV.kind === 'ppt') && (!livePdf || selV.id !== livePdf.visualId)) {
+    v = selV;
+    try {
+      const { doc } = await ensurePdfDoc(v);
+      numPages = doc.numPages;
+    } catch (_) { v = null; }
+    // 기다리는 사이 선택이 바뀌었으면 그만둔다
+    if (selectedVisualId !== (selV && selV.id)) return;
+  } else if (livePdf) {
+    v = getVisual(livePdf.visualId);
+    numPages = livePdf.numPages;
+  }
+  if (!v || !numPages) {
     stripEl.classList.add('hidden');
     stripEl.innerHTML = '';
     stripFor = null;
     return;
   }
-  const v = getVisual(livePdf.visualId);
-  if (!v) return;
+  const isLiveStrip = !!(livePdf && livePdf.visualId === v.id);
   stripEl.classList.remove('hidden');
-  if (stripFor !== v.id || stripEl.children.length !== livePdf.numPages) {
+  if (stripFor !== v.id || stripEl.children.length !== numPages) {
     // 띠 새로 만들기 (장 수만큼 칸을 깔고 그림은 뒤에서 채움)
     stripFor = v.id;
     stripEl.innerHTML = '';
-    for (let p = 1; p <= livePdf.numPages; p++) {
+    for (let p = 1; p <= numPages; p++) {
       const t = document.createElement('div');
       t.className = 'pthumb';
       t.dataset.page = p;
-      t.title = `${p}장으로 넘어가기`;
       const img = document.createElement('img');
       img.alt = '';
       t.appendChild(img);
@@ -1269,7 +1284,15 @@ function updatePptStrip() {
       n.className = 'pnum';
       n.textContent = p;
       t.appendChild(n);
-      t.addEventListener('click', () => { if (livePdf) changePage(p - livePdf.page); });
+      t.addEventListener('click', () => {
+        if (livePdf && livePdf.visualId === v.id) {
+          changePage(p - livePdf.page);
+        } else {
+          v.lastPage = p;   // 송출 시작 장으로 기억
+          saveState();
+          updatePptStrip();
+        }
+      });
       stripEl.appendChild(t);
       const pageNo = p;
       renderStripThumb(v, pageNo).then((url) => {
@@ -1278,8 +1301,14 @@ function updatePptStrip() {
       }).catch(() => {});
     }
   }
-  for (const t of stripEl.children) t.classList.toggle('cur', Number(t.dataset.page) === livePdf.page);
-  const cur = stripEl.querySelector('.pthumb.cur');
+  const markPage = isLiveStrip ? livePdf.page : Math.min(Math.max(v.lastPage || 1, 1), numPages);
+  for (const t of stripEl.children) {
+    const p = Number(t.dataset.page);
+    t.classList.toggle('cur', isLiveStrip && p === markPage);
+    t.classList.toggle('sel', !isLiveStrip && p === markPage);
+    t.title = isLiveStrip ? `${p}장으로 넘어가기` : `누르면 ${p}장부터 시작`;
+  }
+  const cur = stripEl.querySelector('.pthumb.cur, .pthumb.sel');
   if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
 }
 

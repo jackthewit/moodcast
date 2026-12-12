@@ -212,6 +212,8 @@ select, input[type="range"] {
 #pptStrip .pthumb:hover { border-color: #3a3d47; }
 #pptStrip .pthumb.cur { border-color: var(--green); }
 #pptStrip .pthumb.cur .pnum { background: var(--green); color: #06230f; }
+#pptStrip .pthumb.sel { border-color: var(--accent); }
+#pptStrip .pthumb.sel .pnum { background: var(--accent); color: #fff; }
 
 #updStatus {
   font-size: 12px;
