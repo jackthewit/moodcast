@@ -15,6 +15,7 @@
     "productName": "MoodCast",
     "files": [
       "main.js",
+      "updater.js",
       "preload.js",
       "renderer.js",
       "output.js",
