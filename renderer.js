@@ -1218,6 +1218,69 @@ function updatePptNav() {
     next.disabled = true;
     badge.classList.add('hidden');
   }
+  updatePptStrip();
+}
+
+// ── PPT 필름띠: 송출 중인 PPT의 전체 장을 작게 늘어놓고 지금 장을 표시 ──
+const stripEl = document.getElementById('pptStrip');
+const stripThumbCache = new Map();  // `${visualId}:${page}` → dataURL
+let stripFor = null;                // 지금 띠가 그려진 visualId
+async function renderStripThumb(v, pageNum) {
+  const key = `${v.id}:${pageNum}`;
+  if (stripThumbCache.has(key)) return stripThumbCache.get(key);
+  const { doc } = await ensurePdfDoc(v);
+  const page = await doc.getPage(pageNum);
+  const vp1 = page.getViewport({ scale: 1 });
+  const vp = page.getViewport({ scale: 208 / vp1.width });
+  const c = document.createElement('canvas');
+  c.width = Math.round(vp.width);
+  c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  const url = c.toDataURL('image/jpeg', 0.7);
+  stripThumbCache.set(key, url);
+  return url;
+}
+function updatePptStrip() {
+  if (!livePdf) {
+    stripEl.classList.add('hidden');
+    stripEl.innerHTML = '';
+    stripFor = null;
+    return;
+  }
+  const v = getVisual(livePdf.visualId);
+  if (!v) return;
+  stripEl.classList.remove('hidden');
+  if (stripFor !== v.id || stripEl.children.length !== livePdf.numPages) {
+    // 띠 새로 만들기 (장 수만큼 칸을 깔고 그림은 뒤에서 채움)
+    stripFor = v.id;
+    stripEl.innerHTML = '';
+    for (let p = 1; p <= livePdf.numPages; p++) {
+      const t = document.createElement('div');
+      t.className = 'pthumb';
+      t.dataset.page = p;
+      t.title = `${p}장으로 넘어가기`;
+      const img = document.createElement('img');
+      img.alt = '';
+      t.appendChild(img);
+      const n = document.createElement('span');
+      n.className = 'pnum';
+      n.textContent = p;
+      t.appendChild(n);
+      t.addEventListener('click', () => { if (livePdf) changePage(p - livePdf.page); });
+      stripEl.appendChild(t);
+      const pageNo = p;
+      renderStripThumb(v, pageNo).then((url) => {
+        const el = stripEl.querySelector(`.pthumb[data-page="${pageNo}"] img`);
+        if (el && stripFor === v.id) el.src = url;
+      }).catch(() => {});
+    }
+  }
+  for (const t of stripEl.children) t.classList.toggle('cur', Number(t.dataset.page) === livePdf.page);
+  const cur = stripEl.querySelector('.pthumb.cur');
+  if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
 }
 
 // ══════════════════════════════════════════════════════

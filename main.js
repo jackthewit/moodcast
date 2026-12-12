@@ -33,6 +33,18 @@ function createWindow() {
   });
 }
 
+// 한 번만 켜지게 (두 개가 뜨면 소리가 겹치고 자동 업데이트도 서로 꼬임)
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+  });
+}
+
 app.whenReady().then(() => {
   // 행사 중 잠자기·화면 꺼짐 방지 (끊김 사고 방지)
   sleepBlockerId = powerSaveBlocker.start('prevent-display-sleep');
@@ -158,18 +170,44 @@ ipcMain.handle('ppt:convert', async (_e, pptPath) => {
     const cached = path.join(dir, cacheKey + '.pdf');
     if (fs.existsSync(cached)) return { ok: true, pdf: cached, cached: true };
 
+    // 변환 수단을 차례로 시도: LibreOffice → (맥) PowerPoint → Keynote → (윈도우) PowerPoint(COM)
+    const tries = [];
     const soffice = findSoffice();
-    if (!soffice) {
+    if (soffice) tries.push(['LibreOffice', () => convertWithSoffice(soffice, pptPath, dir, cached)]);
+    if (process.platform === 'darwin') {
+      if (fs.existsSync('/Applications/Microsoft PowerPoint.app')) tries.push(['PowerPoint', () => convertWithOsa('powerpoint', pptPath, cached)]);
+      if (fs.existsSync('/Applications/Keynote.app')) tries.push(['Keynote', () => convertWithOsa('keynote', pptPath, cached)]);
+    } else if (process.platform === 'win32') {
+      tries.push(['PowerPoint', () => convertWithPowerShell(pptPath, cached)]);
+    }
+    if (!tries.length) {
       return {
         ok: false,
-        reason: 'no-soffice',
-        error: '이 컴퓨터에 LibreOffice가 없어 PPT를 자동 변환할 수 없습니다.\nPowerPoint나 Keynote에서 「PDF로 내보내기」 한 뒤 그 PDF를 추가해 주세요.',
+        reason: 'no-converter',
+        error: '이 컴퓨터에 변환할 프로그램(LibreOffice·PowerPoint·Keynote)이 없습니다.\nPowerPoint나 Keynote에서 「PDF로 내보내기」 한 뒤 그 PDF를 추가해 주세요.',
       };
     }
+    const errors = [];
+    for (const [name, fn] of tries) {
+      try {
+        await fn();
+        if (fs.existsSync(cached)) return { ok: true, pdf: cached, via: name };
+        errors.push(`${name}: 결과 PDF가 없음`);
+      } catch (err) {
+        errors.push(`${name}: ${String(err.message || err).slice(0, 200)}`);
+      }
+    }
+    return { ok: false, reason: 'convert-failed', error: 'PPT 변환에 실패했습니다.\n' + errors.join('\n') + '\nPDF로 내보내서 추가하면 확실하게 동작합니다.' };
+  } catch (err) {
+    return { ok: false, reason: 'convert-failed', error: 'PPT 변환에 실패했습니다: ' + String(err.message || err) + '\nPDF로 내보내서 추가하면 확실하게 동작합니다.' };
+  }
+});
 
-    // soffice는 출력 파일 이름을 지정할 수 없어 임시 폴더에 변환 후 캐시 이름으로 옮긴다
-    const tmpOut = path.join(dir, 'tmp_' + Date.now());
-    fs.mkdirSync(tmpOut, { recursive: true });
+// soffice는 출력 파일 이름을 지정할 수 없어 임시 폴더에 변환 후 캐시 이름으로 옮긴다
+async function convertWithSoffice(soffice, pptPath, dir, cached) {
+  const tmpOut = path.join(dir, 'tmp_' + Date.now());
+  fs.mkdirSync(tmpOut, { recursive: true });
+  try {
     await new Promise((resolve, reject) => {
       execFile(soffice, ['--headless', '--convert-to', 'pdf', '--outdir', tmpOut, pptPath],
         { timeout: 120000 }, (err) => (err ? reject(err) : resolve()));
@@ -177,12 +215,58 @@ ipcMain.handle('ppt:convert', async (_e, pptPath) => {
     const made = fs.readdirSync(tmpOut).find(f => f.toLowerCase().endsWith('.pdf'));
     if (!made) throw new Error('변환 결과 PDF가 없습니다');
     fs.renameSync(path.join(tmpOut, made), cached);
+  } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
-    return { ok: true, pdf: cached };
-  } catch (err) {
-    return { ok: false, reason: 'convert-failed', error: 'PPT 변환에 실패했습니다: ' + String(err.message || err) + '\nPDF로 내보내서 추가하면 확실하게 동작합니다.' };
   }
-});
+}
+
+// 맥: PowerPoint 또는 Keynote를 애플스크립트로 시켜 PDF로 저장 (처음 한 번 자동화 허용 창이 뜰 수 있음)
+async function convertWithOsa(kind, pptPath, cached) {
+  const esc = (p) => p.replace(/"/g, '\\"');
+  const script = kind === 'powerpoint'
+    ? [
+        'tell application "Microsoft PowerPoint"',
+        `  open (POSIX file "${esc(pptPath)}")`,
+        '  set pres to active presentation',
+        `  save pres in (POSIX file "${esc(cached)}") as save as PDF`,
+        '  close pres saving no',
+        'end tell',
+      ].join('\n')
+    : [
+        'tell application "Keynote"',
+        `  open (POSIX file "${esc(pptPath)}")`,
+        '  repeat with i from 1 to 120',
+        '    if (count of documents) > 0 then exit repeat',
+        '    delay 0.5',
+        '  end repeat',
+        '  if (count of documents) = 0 then error "문서가 열리지 않았습니다"',
+        '  set doc to front document',
+        `  export doc to (POSIX file "${esc(cached)}") as PDF`,
+        '  close doc saving no',
+        'end tell',
+      ].join('\n');
+  await new Promise((resolve, reject) => {
+    execFile('/usr/bin/osascript', ['-e', script], { timeout: 180000 },
+      (err, _o, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve()));
+  });
+}
+
+// 윈도우: 설치된 PowerPoint를 COM으로 시켜 PDF로 저장
+async function convertWithPowerShell(pptPath, cached) {
+  const esc = (p) => p.replace(/'/g, "''");
+  const ps = [
+    '$ErrorActionPreference = "Stop"',
+    '$pp = New-Object -ComObject PowerPoint.Application',
+    `$p = $pp.Presentations.Open('${esc(pptPath)}', $true, $false, $false)`,
+    `$p.SaveAs('${esc(cached)}', 32)`,
+    '$p.Close()',
+    '$pp.Quit()',
+  ].join('; ');
+  await new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 180000, windowsHide: true },
+      (err, _o, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve()));
+  });
+}
 
 // ── 외부 스크린 출력 창 ───────────────────────────────
 ipcMain.handle('displays:list', async () => {
