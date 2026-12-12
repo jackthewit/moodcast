@@ -765,6 +765,85 @@ function displayOrderedVisuals() {
   return out;
 }
 
+// ── 끌어다 놓기: 폴더 간 이동·순서 바꾸기 ─────────────
+let dragVid = null;
+function clearDropMarks() {
+  for (const el of vlistEl.querySelectorAll('.drop-before, .drop-after, .drop-into')) {
+    el.classList.remove('drop-before', 'drop-after', 'drop-into');
+  }
+}
+function wireItemDrag(el, v) {
+  el.draggable = true;
+  el.addEventListener('dragstart', (e) => {
+    dragVid = v.id;
+    e.dataTransfer.setData('text/moodcast-vid', String(v.id));
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  el.addEventListener('dragend', () => { dragVid = null; clearDropMarks(); });
+  el.addEventListener('dragover', (e) => {
+    if (dragVid == null || dragVid === v.id) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    const r = el.getBoundingClientRect();
+    const before = visualView === 'grid'
+      ? (e.clientX - r.left) < r.width / 2
+      : (e.clientY - r.top) < r.height / 2;
+    el.classList.toggle('drop-before', before);
+    el.classList.toggle('drop-after', !before);
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-before', 'drop-after'));
+  el.addEventListener('drop', (e) => {
+    if (dragVid == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const before = el.classList.contains('drop-before');
+    clearDropMarks();
+    moveVisualBeside(dragVid, v, before);
+    dragVid = null;
+  });
+}
+function wireFolderDrop(el, folder) {
+  el.addEventListener('dragover', (e) => {
+    if (dragVid == null) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    el.classList.add('drop-into');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-into'));
+  el.addEventListener('drop', (e) => {
+    if (dragVid == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearDropMarks();
+    moveVisualToFolderEnd(dragVid, folder);
+    dragVid = null;
+  });
+}
+function moveVisualBeside(srcId, target, before) {
+  const src = getVisual(srcId);
+  if (!src || src.id === target.id) return;
+  visuals.splice(visuals.indexOf(src), 1);
+  let idx = visuals.indexOf(target);
+  if (!before) idx++;
+  visuals.splice(idx, 0, src);
+  src.folderId = target.folderId;
+  renderVisualList();
+  saveState();
+}
+function moveVisualToFolderEnd(srcId, folder) {
+  const src = getVisual(srcId);
+  if (!src) return;
+  visuals.splice(visuals.indexOf(src), 1);
+  const items = visuals.filter((v) => v.folderId === folder.id);
+  const last = items[items.length - 1];
+  const idx = last ? visuals.indexOf(last) + 1 : visuals.length;
+  visuals.splice(idx, 0, src);
+  src.folderId = folder.id;
+  renderVisualList();
+  saveState();
+}
+
 // ── 우클릭 메뉴: 폴더로 이동 ──────────────────────────
 let ctxEl = null;
 function closeCtxMenu() { if (ctxEl) { ctxEl.remove(); ctxEl = null; } }
@@ -944,17 +1023,19 @@ function renderVisualList() {
     const head = document.createElement('div');
     head.className = 'cat-header';
     head.textContent = `📁 ${f.name}` + (items.length ? ` (${items.length})` : '');
-    head.title = '우클릭: 이름 바꾸기 · 삭제';
+    head.title = '우클릭: 이름 바꾸기 · 삭제 / 항목을 끌어다 놓으면 이 폴더로 이동';
     head.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       showFolderMenu(f, e.clientX, e.clientY);
     });
+    wireFolderDrop(head, f);
     vlistEl.appendChild(head);
     if (!items.length) continue;
 
     if (visualView === 'grid') {
       const grid = document.createElement('div');
       grid.className = 'vgrid';
+      wireFolderDrop(grid, f);
       for (const v of items) {
         num++;
         const tile = document.createElement('div');
@@ -999,7 +1080,8 @@ function renderVisualList() {
         nm.textContent = v.missing ? `${v.name} (파일 없음)` : v.name;
         nm.title = v.name;
         tile.appendChild(nm);
-        tile.title = `${v.name}\n우클릭: 폴더 이동`;
+        tile.title = `${v.name}\n우클릭: 폴더 이동 · 끌어서 이동/순서 바꾸기`;
+        wireItemDrag(tile, v);
         tile.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
         tile.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
         tile.addEventListener('contextmenu', (e) => {
@@ -1029,7 +1111,8 @@ function renderVisualList() {
           row.appendChild(badge);
         }
         if (v.kind === 'video') row.appendChild(makeLoopBtn(v));
-        row.title = '우클릭: 폴더 이동';
+        row.title = '우클릭: 폴더 이동 · 끌어서 이동/순서 바꾸기';
+        wireItemDrag(row, v);
         row.addEventListener('click', () => { focusPanel('visual'); selectVisual(v.id); });
         row.addEventListener('dblclick', () => { focusPanel('visual'); selectVisual(v.id); goVisual(v); });
         row.addEventListener('contextmenu', (e) => {
