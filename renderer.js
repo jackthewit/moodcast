@@ -1613,6 +1613,19 @@ async function load() {
 load();
 
 // ── 자가 시험용 훅 (UI에 나타나지 않음) ───────────────
+// 자동 업데이트: 공연 중 여부(메인 프로세스가 물어봄) + 상태 표시
+window.__mcBusy = () => !!inst || allInstances.size > 0 || videoSoundOn || liveVisualId != null || blackout;
+const updStatusEl = document.getElementById('updStatus');
+window.api.onUpdateStatus((s) => {
+  let text = '';
+  if (s.state === 'downloading') text = `⬇ 새 버전 ${s.latest} 받는 중 ${Math.round((s.progress || 0) * 100)}%`;
+  else if (s.state === 'ready') text = `✅ 새 버전 ${s.latest} 준비됨 — 앱을 끄면 반영돼요`;
+  else if (s.state === 'installing') text = '🔄 새 버전으로 바꾸는 중…';
+  else if (s.state === 'error') text = '';
+  updStatusEl.textContent = text;
+  updStatusEl.classList.toggle('hidden', !text);
+});
+
 window.__mc = {
   addVisualFiles,
   addSoundFiles,

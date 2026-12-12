@@ -45,4 +45,5 @@ contextBridge.exposeInMainWorld('api', {
   notifyOutputReady: () => ipcRenderer.send('output:ready'),
   sendOutputKey: (key) => ipcRenderer.send('output:key', key),
   onRemoteKey: (fn) => ipcRenderer.on('remote:key', (_e, key) => fn(key)),
+  onUpdateStatus: (fn) => ipcRenderer.on('update:status', (_e, s) => fn(s)),
 });

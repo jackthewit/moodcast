@@ -2,10 +2,12 @@ const { app, BrowserWindow, ipcMain, dialog, screen, powerSaveBlocker } = requir
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
+const updater = require('./updater');
 
 let win = null; // 조종(메인) 창
 let outWin = null; // 외부 스크린 출력 창
 let sleepBlockerId = null;
+let upd = null;
 
 const statePath = () => path.join(app.getPath('userData'), 'state.json');
 const pptCacheDir = () => path.join(app.getPath('userData'), 'ppt-cache');
@@ -38,6 +40,24 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+
+  // 자동 업데이트: 한가하면 바로 반영, 공연 중이면 앱을 끌 때 반영
+  upd = updater.create({
+    app,
+    isBusy: async () => {
+      if (outWin && !outWin.isDestroyed()) return true; // 외부 송출 중
+      try {
+        if (win && !win.isDestroyed()) {
+          return !!(await win.webContents.executeJavaScript('window.__mcBusy ? window.__mcBusy() : false', true));
+        }
+      } catch (_) {}
+      return false;
+    },
+    onStatus: (s) => {
+      try { if (win && !win.isDestroyed()) win.webContents.send('update:status', s); } catch (_) {}
+    },
+  });
+  upd.start();
 });
 
 app.on('window-all-closed', () => {
@@ -45,6 +65,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  if (upd) upd.onQuit(); // 준비된 업데이트가 있으면 꺼진 뒤 바꿔 끼움
   if (sleepBlockerId != null && powerSaveBlocker.isStarted(sleepBlockerId)) {
     powerSaveBlocker.stop(sleepBlockerId);
   }
