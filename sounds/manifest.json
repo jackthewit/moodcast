@@ -241,6 +241,16 @@
       }
     },
     {
+      "file": "kpop_winter_fanfare_carol.mp3",
+      "category": "겨울·시즌",
+      "name": "캐롤 팡파레 (연주곡)",
+      "memo": "시작부터 격양 — 등장·발표·하이라이트",
+      "defaults": {
+        "fadeIn": 0.1,
+        "fadeOut": 0.5
+      }
+    },
+    {
       "file": "kpop_winter_dance.mp3",
       "category": "겨울·시즌",
       "name": "윈터 홀리데이 댄스 (K-POP)",
