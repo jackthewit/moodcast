@@ -241,6 +241,66 @@
       }
     },
     {
+      "file": "kpop_winter_dance.mp3",
+      "category": "겨울·시즌",
+      "name": "윈터 홀리데이 댄스 (K-POP)",
+      "memo": "신나는 겨울 팝 — 슬레이벨·여성 보컬",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_winter_edm.mp3",
+      "category": "겨울·시즌",
+      "name": "스노우 퀸 댄스팝 (K-POP)",
+      "memo": "파워풀 EDM — 걸그룹 보컬·화려",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_winter_carol.mp3",
+      "category": "겨울·시즌",
+      "name": "첫눈 캐롤 듀엣 (K-POP)",
+      "memo": "따뜻한 캐롤풍 — 남녀 듀엣·징글벨",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_winter_romance.mp3",
+      "category": "겨울·시즌",
+      "name": "눈길 산책 로맨스 (K-POP)",
+      "memo": "미드템포 — 남성 보컬·몽글몽글",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_winter_cafe.mp3",
+      "category": "겨울·시즌",
+      "name": "겨울 카페 어쿠스틱 (K-POP)",
+      "memo": "잔잔한 배경 — 어쿠스틱·남성 보컬",
+      "defaults": {
+        "fadeIn": 0.5,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_winter_ballad.mp3",
+      "category": "겨울·시즌",
+      "name": "겨울밤 발라드 (K-POP)",
+      "memo": "서정적 — 여성 보컬·감동 클라이맥스",
+      "defaults": {
+        "fadeIn": 0.5,
+        "fadeOut": 1.5
+      }
+    },
+    {
       "file": "ceremony_opening_fanfare.mp3",
       "category": "의전·격식",
       "name": "개회 팡파레",
