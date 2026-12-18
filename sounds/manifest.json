@@ -191,6 +191,106 @@
       }
     },
     {
+      "file": "kpop_party_highteen.mp3",
+      "category": "K-POP",
+      "name": "하이틴 댄스팝 (K-POP)",
+      "memo": "밝고 통통 — 걸그룹 보컬 (120bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_boygroup.mp3",
+      "category": "K-POP",
+      "name": "보이그룹 파워 댄스 (K-POP)",
+      "memo": "강렬 EDM·랩 — 무대 에너지 (128bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_citypop.mp3",
+      "category": "K-POP",
+      "name": "레트로 시티팝 (K-POP)",
+      "memo": "80년대 신스·네온 감성 (105bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_synthpop.mp3",
+      "category": "K-POP",
+      "name": "청량 신스팝 (K-POP)",
+      "memo": "시원하고 산뜻 — 남성 보컬 (124bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_hiphop.mp3",
+      "category": "K-POP",
+      "name": "걸크러시 힙합 (K-POP)",
+      "memo": "묵직한 808·당당한 무드 (95bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_funk.mp3",
+      "category": "K-POP",
+      "name": "펑키 그루브 (K-POP)",
+      "memo": "디스코 펑크·파티 분위기 (115bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_tropical.mp3",
+      "category": "K-POP",
+      "name": "트로피컬 하우스 (K-POP)",
+      "memo": "여름 해변 느낌·산뜻 (102bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_bandpop.mp3",
+      "category": "K-POP",
+      "name": "밴드팝 앤섬 (K-POP)",
+      "memo": "록 기타·떼창 코러스 (130bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_rnb.mp3",
+      "category": "K-POP",
+      "name": "미드템포 R&B (K-POP)",
+      "memo": "부드러운 그루브·라운지 무드 (90bpm)",
+      "defaults": {
+        "fadeIn": 0.5,
+        "fadeOut": 1.0
+      }
+    },
+    {
+      "file": "kpop_party_festival.mp3",
+      "category": "K-POP",
+      "name": "페스티벌 EDM 앤섬 (K-POP)",
+      "memo": "폭발적 드롭·챈트 후렴 (128bpm)",
+      "defaults": {
+        "fadeIn": 0.3,
+        "fadeOut": 1.0
+      }
+    },
+    {
       "file": "trot_bus_medley.mp3",
       "category": "뽕짝·트로트",
       "name": "관광버스 메들리 (145bpm)",
